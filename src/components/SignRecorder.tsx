@@ -93,8 +93,6 @@ export default function SignRecorder() {
       let last = performance.now();
       let shown = "";
       let counted = 0;
-      let turn = 0;
-      let faceSeen = false;
       let countedFrom = last;
       while (!stopped) {
         const video = videoRef.current;
@@ -104,14 +102,11 @@ export default function SignRecorder() {
           continue;
         }
         const now = performance.now();
-        // Faces change more slowly than hands, so reading every second one is enough here.
-        const withFace = turn++ % 2 === 0;
-        const frame = await reader.read(video, (now - last) / 1000, withFace);
-        if (withFace) faceSeen = !!frame?.face;
+        const frame = await reader.read(video, (now - last) / 1000);
         last = now;
         if (stopped) return;
         livePose.current = motion.next(frame, now / 1000, interlockRef.current);
-        const next: Seen = { face: faceSeen, body: !!frame, left: !!frame?.left, right: !!frame?.right };
+        const next: Seen = { face: !!frame?.face, body: !!frame, left: !!frame?.left, right: !!frame?.right };
         // Re-render only when something changed, not for every camera picture.
         if (JSON.stringify(next) !== shown) {
           shown = JSON.stringify(next);

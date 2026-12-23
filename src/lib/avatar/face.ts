@@ -26,6 +26,12 @@ export type FaceFrame = {
   parts: number[];
   /** Head turn in degrees: nodding down, turning to the signer's left, tilting to their right. */
   head: Vec3;
+  /**
+   * The lips, measured from the face points: gap between them, width, and height of both lips
+   * together, all divided by the distance between the eyes. The scores above miss small mouth
+   * movements, and mouthed words are mostly small. Null when covered; missing in older recordings.
+   */
+  lips?: Vec3 | null;
 };
 
 /** What the avatar's face should do; each weight is 0..1. */
@@ -35,17 +41,19 @@ export type FaceKey = {
   browWorried: number;
   eyesClosed: number;
   eyesWide: number;
+  /** Mouth shapes, as in the vowels: "a", "o", "u", "ee" and "eh". */
   open: number;
   round: number;
   narrow: number;
   wide: number;
+  half: number;
   smile: number;
   frown: number;
   head: Vec3;
 };
 export const CALM_FACE: FaceKey = {
   browUp: 0, browDown: 0, browWorried: 0, eyesClosed: 0, eyesWide: 0,
-  open: 0, round: 0, narrow: 0, wide: 0, smile: 0, frown: 0, head: [0, 0, 0],
+  open: 0, round: 0, narrow: 0, wide: 0, half: 0, smile: 0, frown: 0, head: [0, 0, 0],
 };
 
 const round = (n: number, places: number) => Math.round(n * 10 ** places) / 10 ** places;
@@ -58,6 +66,8 @@ export function readFace(
   matrix: number[],
   outline: Point[],
   hands: Point[][],
+  /** Width of the picture divided by its height. */
+  aspect: number,
 ): FaceFrame {
   const size = Math.hypot(matrix[0], matrix[1], matrix[2]) || 1;
   const m = matrix.map((n) => n / size);
@@ -79,9 +89,28 @@ export function readFace(
   const points = hands
     .flat()
     .filter((p) => p.x > left + side && p.x < right - side && p.y > top && p.y < chin);
-  const mouthCovered = points.filter((p) => p.y > nose).length >= 2;
+  // For the mouth, look closely around the lips: many signs are made right in front of the chin.
+  const lipXs = [outline[61].x, outline[291].x];
+  const lipYs = [outline[0].y, outline[17].y];
+  const nearX = (Math.max(...lipXs) - Math.min(...lipXs)) * 0.2;
+  const nearY = (nearX * aspect) * 1.5;
+  const mouthCovered = hands.flat().some(
+    (p) =>
+      p.x > Math.min(...lipXs) - nearX && p.x < Math.max(...lipXs) + nearX &&
+      p.y > Math.min(...lipYs) - nearY && p.y < Math.max(...lipYs) + nearY,
+  );
   const eyesCovered = points.filter((p) => p.y <= nose).length >= 2;
+  // Distances in space, so turning the head does not make the mouth look narrower.
+  const apart = (a: number, b: number) =>
+    Math.hypot(
+      (outline[a].x - outline[b].x) * aspect,
+      outline[a].y - outline[b].y,
+      (outline[a].z - outline[b].z) * aspect,
+    );
+  const eyes = apart(33, 263);
+  const lips: Vec3 = [round(apart(13, 14) / eyes, 3), round(apart(61, 291) / eyes, 3), round(apart(0, 17) / eyes, 3)];
   return {
+    lips: mouthCovered ? null : lips,
     parts: FACE_PARTS.map((name, i) =>
       (i >= FIRST_MOUTH_PART ? mouthCovered : eyesCovered) ? COVERED : round(scores.get(name) ?? 0, 2),
     ),
@@ -95,6 +124,7 @@ export function readFace(
  */
 export function neutralFace(frames: FaceFrame[]): FaceFrame | null {
   if (!frames.length) return null;
+  const lips = frames.flatMap((f) => (f.lips ? [f.lips] : []));
   return {
     parts: FACE_PARTS.map((_, i) => {
       const seen = frames.map((f) => f.parts[i]).filter((n) => n !== COVERED);
@@ -102,6 +132,29 @@ export function neutralFace(frames: FaceFrame[]): FaceFrame | null {
       return seen.length ? Math.min(middle(seen), 0.5) : 0;
     }),
     head: [0, 1, 2].map((axis) => middle(frames.map((f) => f.head[axis]))) as Vec3,
+    lips: lips.length ? ([0, 1, 2].map((i) => middle(lips.map((l) => l[i]))) as Vec3) : null,
+  };
+}
+
+/** Choose the vowel shapes from how far the lips are apart and how wide they are. */
+function readLips([gap, width]: Vec3, neutral: Vec3 | null | undefined) {
+  const [restGap, restWidth] = neutral ?? [0.01, 0.6];
+  // Mouthing opens the lips far less than shouting, so small gaps count for more than their share.
+  const gapNow = Math.max(0, gap - Math.min(restGap, 0.05) - 0.012);
+  const apart = clamp01((gapNow / 0.27) ** 0.65);
+  const change = width / restWidth - 1;
+  const pursed = clamp01((-change - 0.03) / 0.17);
+  const spread = clamp01((change - 0.02) / 0.13);
+  // Lips half apart without pursing make "eh"; only a really open mouth makes "a".
+  const wideOpen = clamp01((apart - 0.35) / 0.4);
+  const relaxed = apart * (1 - pursed);
+  return {
+    open: relaxed * wideOpen * (1 - 0.5 * spread),
+    half: relaxed * (1 - wideOpen) + relaxed * wideOpen * 0.5 * spread,
+    // Pursed lips stick out. The avatar's cannot, so show them as a small round opening.
+    round: apart * pursed + 0.3 * pursed * (1 - apart),
+    narrow: 0.7 * pursed * (1 - apart),
+    wide: spread * (1 - apart) * 0.6,
   };
 }
 
@@ -141,17 +194,22 @@ export function toFaceKey(face: FaceFrame, neutral: FaceFrame, before: FaceKey):
   const mouth = covered("jawOpen")
     ? before
     : {
-        open: score(1.4, "jawOpen"),
-        round: score(1.3, "mouthFunnel"),
-        narrow: score(1, "mouthPucker"),
-        wide: score(1.3, "mouthStretchLeft", "mouthStretchRight"),
+        ...(face.lips
+          ? readLips(face.lips, neutral.lips)
+          : {
+              open: score(1.4, "jawOpen"),
+              round: score(1.3, "mouthFunnel"),
+              narrow: score(1, "mouthPucker"),
+              wide: score(1.3, "mouthStretchLeft", "mouthStretchRight"),
+              half: 0,
+            }),
         smile: score(1.1, "mouthSmileLeft", "mouthSmileRight"),
         frown: score(1.5, "mouthFrownLeft", "mouthFrownRight"),
       };
   return {
     browUp: eyes.browUp, browDown: eyes.browDown, browWorried: eyes.browWorried,
     eyesClosed: eyes.eyesClosed, eyesWide: eyes.eyesWide,
-    open: mouth.open, round: mouth.round, narrow: mouth.narrow, wide: mouth.wide,
+    open: mouth.open, round: mouth.round, narrow: mouth.narrow, wide: mouth.wide, half: mouth.half,
     smile: mouth.smile, frown: mouth.frown, head,
   };
 }
@@ -175,9 +233,9 @@ export function readFaces(
   const rest = neutral ?? neutralFace(seen)!;
   let last = CALM_FACE;
   const keys = frames.map((f) => (last = f ? toFaceKey(f, rest, last) : last));
-  // A light average over neighbours: removes flicker, keeps blinks.
+  // A light average over neighbours: removes flicker, keeps blinks and quick lips.
   return keys.map((k, i) =>
-    mixFaces(k, mixFaces(keys[Math.max(0, i - 1)], keys[Math.min(keys.length - 1, i + 1)], 0.5), 0.5),
+    mixFaces(k, mixFaces(keys[Math.max(0, i - 1)], keys[Math.min(keys.length - 1, i + 1)], 0.5), 0.35),
   );
 }
 
@@ -186,6 +244,7 @@ export const isFaceFrame = (value: unknown): value is FaceFrame => {
   return (
     !!f &&
     Array.isArray(f.parts) && f.parts.length === FACE_PARTS.length && f.parts.every(Number.isFinite) &&
+    (!f.lips || (Array.isArray(f.lips) && f.lips.length === 3 && f.lips.every(Number.isFinite))) &&
     Array.isArray(f.head) && f.head.length === 3 && f.head.every(Number.isFinite)
   );
 };

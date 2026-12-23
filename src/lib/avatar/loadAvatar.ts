@@ -29,6 +29,20 @@ function emphasiseBrows(mesh: Mesh): void {
   }
 }
 
+/**
+ * The inside of the mouth is drawn almost skin-coloured, so an open mouth hardly shows. Mouthed
+ * words are part of signing: make it dark red, as a real mouth looks from a distance.
+ */
+function darkenMouth(mesh: Mesh): void {
+  for (const material of [mesh.material].flat() as (Material & Partial<ShaderMaterial>)[]) {
+    if (!/mouth/i.test(material.name)) continue;
+    for (const name of ["litFactor", "shadeColorFactor"]) {
+      const colour = material.uniforms?.[name]?.value as Color | undefined;
+      colour?.setRGB(colour.r * 0.42, colour.g * 0.16, colour.b * 0.18);
+    }
+  }
+}
+
 /** Stretch thin, roughly horizontal strips (eyebrows) vertically around their own middle line. */
 function thicken(mesh: Mesh, times: number): void {
   const { geometry } = mesh;
@@ -57,7 +71,10 @@ export async function loadAvatar(): Promise<VRM> {
   // Culling uses the T-pose bounds; a raised arm would vanish at the edge of the view.
   vrm.scene.traverse((o) => {
     o.frustumCulled = false;
-    if ((o as Mesh).isMesh) emphasiseBrows(o as Mesh);
+    if ((o as Mesh).isMesh) {
+      emphasiseBrows(o as Mesh);
+      darkenMouth(o as Mesh);
+    }
   });
   return vrm;
 }

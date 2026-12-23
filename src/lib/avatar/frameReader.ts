@@ -75,19 +75,19 @@ export class FrameReader {
 
   /**
    * Read the picture `video` shows now. `step` is the seconds since the previous picture.
-   * Returns null when no person is seen. `withFace` false saves time; `face` is then undefined. Calls wait for each other, never overlap.
+   * Returns null when no person is seen. Calls wait for each other, never overlap.
    */
-  read(video: HTMLVideoElement, step: number, withFace = true): Promise<ClipFrame | null> {
-    const result = this.queue.then(() => this.readNow(video, step, withFace));
+  read(video: HTMLVideoElement, step: number): Promise<ClipFrame | null> {
+    const result = this.queue.then(() => this.readNow(video, step));
     this.queue = result.catch(() => {});
     return result;
   }
 
-  private async readNow(video: HTMLVideoElement, step: number, withFace: boolean): Promise<ClipFrame | null> {
+  private async readNow(video: HTMLVideoElement, step: number): Promise<ClipFrame | null> {
     this.clock += Math.max(1, Math.round(step * 1000));
     const aspect = video.videoWidth / video.videoHeight;
     // Each worker takes ownership of its copy of the picture.
-    const faceTracker = withFace ? this.face : null;
+    const faceTracker = this.face;
     const [a, b, c] = await Promise.all([
       createImageBitmap(video),
       createImageBitmap(video),
@@ -108,11 +108,9 @@ export class FrameReader {
       right: null,
     };
     assignHands(frame, picture, hands, aspect);
-    if (withFace) {
-      frame.face = face?.face
-        ? readFace(face.face.scores, face.face.matrix, face.landmarks[0], hands.landmarks)
-        : null;
-    }
+    frame.face = face?.face
+      ? readFace(face.face.scores, face.face.matrix, face.landmarks[0], hands.landmarks, aspect)
+      : null;
     return frame;
   }
 }

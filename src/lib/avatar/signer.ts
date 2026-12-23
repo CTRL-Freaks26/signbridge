@@ -447,10 +447,11 @@ const FACE_SHAPES: Record<Exclude<keyof FaceKey, "head">, { shape: string; stand
   browWorried: { shape: "Fcl_BRW_Sorrow", standard: "sad" },
   eyesClosed: { shape: "", standard: "blink" },
   eyesWide: { shape: "Fcl_EYE_Spread", standard: "surprised" },
-  open: { shape: "", standard: "aa" },
-  round: { shape: "", standard: "oh" },
+  open: { shape: "Fcl_MTH_A", standard: "aa", strength: 1.25 },
+  round: { shape: "Fcl_MTH_O", standard: "oh", strength: 1.25 },
   narrow: { shape: "", standard: "ou" },
   wide: { shape: "", standard: "ih" },
+  half: { shape: "Fcl_MTH_E", standard: "ee", strength: 1.25 },
   smile: { shape: "Fcl_MTH_Fun", standard: "relaxed" },
   frown: { shape: "Fcl_MTH_Down", standard: "sad" },
 };
@@ -458,7 +459,7 @@ const FACE_SHAPES: Record<Exclude<keyof FaceKey, "head">, { shape: string; stand
 const FACE_GROUPS: Exclude<keyof FaceKey, "head">[][] = [
   ["browUp", "browDown", "browWorried"],
   ["eyesClosed", "eyesWide"],
-  ["open", "round", "narrow", "wide", "smile", "frown"],
+  ["open", "round", "narrow", "wide", "half", "smile", "frown"],
 ];
 
 /** The avatar's face and head. */
@@ -493,7 +494,7 @@ class Face {
   /** Follow `goal`. `blink` closes the eyes when the goal says nothing about them. */
   update(goal: FaceKey | null, blink: number, dt: number): void {
     // Quick with a recorded face, or blinks would get lost; gentle back to calm.
-    this.current = mixFaces(this.current, goal ?? CALM_FACE, 1 - Math.exp(-dt * (goal ? 25 : 6)));
+    this.current = mixFaces(this.current, goal ?? CALM_FACE, 1 - Math.exp(-dt * (goal ? 35 : 6)));
     const face = { ...this.current };
     if (!goal) face.eyesClosed = Math.max(face.eyesClosed, blink);
     const total = new Map<string, number>();
