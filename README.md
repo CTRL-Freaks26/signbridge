@@ -102,7 +102,7 @@ added under `public/asl/`; until then, letter tiles display as text.
 
 Open **Record a sign** (`#record`), choose ASL or USL, type the word and perform it, or pick a video
 file. The avatar plays it back so you can keep or redo it. Kept signs work at once in that browser;
-to ship one with the app, download it and add it to `src/signs/` (see `src/signs/README.md`).
+to ship one with the app, download it and run `pnpm add-signs <file>` (see `src/signs/README.md`).
 
 While you practise, the avatar copies you live like a mirror, and badges show whether the camera
 sees your shoulders and each hand. The recording itself is read more carefully:

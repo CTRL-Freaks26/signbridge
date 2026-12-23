@@ -12,9 +12,12 @@ import {
   signKey,
 } from "../lib/avatar/signLibrary";
 
+import { nextWord, WORD_LIST } from "../lib/avatar/wordList";
+
 const SignAvatar = lazy(() => import("./SignAvatar"));
 
-const COUNTDOWN = 3;
+/** Long enough to sit back after pressing the button. */
+const COUNTDOWN = 5;
 const LENGTHS = [3, 5, 8, 12];
 
 type Phase =
@@ -39,11 +42,11 @@ function summary(clip: SignClip, filmed: number): string {
   return `Kept ${kept.toFixed(1)} of ${filmed.toFixed(1)} seconds. Left hand seen ${seen("left")}% of the time, right hand ${seen("right")}%, face ${seen("face")}%.`;
 }
 
-function download(clip: SignClip) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(clip)], { type: "application/json" }));
+function download(content: unknown, fileName: string) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(content)], { type: "application/json" }));
   const a = document.createElement("a");
   a.href = url;
-  a.download = signFileName(clip);
+  a.download = fileName;
   a.click();
   URL.revokeObjectURL(url);
 }
@@ -233,11 +236,27 @@ export default function SignRecorder() {
     }
   };
 
+  // ---- Word list: record a whole vocabulary, one word after the other ----
+  const [listing, setListing] = useState(false);
+  const ofLanguage = saved.filter((c) => c.language === language);
+  const recorded = new Set(ofLanguage.map((c) => signKey(c.word)));
+  const listDone = WORD_LIST.filter((w) => recorded.has(signKey(w))).length;
+  const recordButton = useRef<HTMLButtonElement | null>(null);
+  // After Keep the next word is ready, so Enter or Space should record it.
+  useEffect(() => {
+    if (listing && phase.name === "ready") recordButton.current?.focus();
+  }, [listing, phase.name]); // not `word`: that would pull the cursor out of the text box
+
   const keep = async (clip: SignClip) => {
     try {
       await saveSign(clip);
-      setMessage(`Saved "${clip.word}" in this browser. Download it to share it with the team.`);
-      setWord("");
+      setMessage(`Saved "${clip.word}" in this browser.`);
+      const next = listing ? nextWord(clip.word, new Set([...recorded, signKey(clip.word)])) : null;
+      setWord(next ?? "");
+      if (listing && !next) {
+        setListing(false);
+        setMessage("The word list is finished! Press Download all to put the signs in the app.");
+      }
       setPhase({ name: "ready" });
       refresh();
     } catch {
@@ -259,7 +278,7 @@ export default function SignRecorder() {
   );
   const avatarItem = reviewed ? reviewItem : copying ? liveItem : null;
   const named = signKey(word) !== "";
-  const exists = saved.some((c) => c.language === language && signKey(c.word) === signKey(word));
+  const exists = recorded.has(signKey(word));
 
   return (
     <div className="app">
@@ -308,11 +327,79 @@ export default function SignRecorder() {
             </ul>
           )}
 
+          <div className="word-list">
+            <p>
+              <strong>Word list:</strong> {listDone} of {WORD_LIST.length} recorded in{" "}
+              {language.toUpperCase()}
+            </p>
+            {listing && <p className="word-now">Sign: <strong>{word || "…"}</strong></p>}
+            <div className="row">
+              {listing ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setWord(nextWord(word, recorded) ?? word)}
+                  >
+                    Skip
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setListing(false);
+                      setWord("");
+                    }}
+                  >
+                    Stop the list
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy || listDone === WORD_LIST.length}
+                  onClick={() => {
+                    setListing(true);
+                    setMessage("");
+                    setWord(nextWord("", recorded) ?? "");
+                  }}
+                >
+                  {listDone > 0 ? "Continue the list" : "Record the list"}
+                </button>
+              )}
+            </div>
+            <details>
+              <summary>All words</summary>
+              <ul className="words">
+                {WORD_LIST.map((w) => {
+                  const done = recorded.has(signKey(w));
+                  return (
+                    <li key={w}>
+                      <button
+                        type="button"
+                        className={done ? "is-done" : ""}
+                        aria-pressed={signKey(w) === signKey(word)}
+                        disabled={busy}
+                        onClick={() => setWord(w)}
+                      >
+                        {done ? "✓ " : ""}{w}
+                        {done && <span className="sr-only"> (recorded)</span>}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+          </div>
+
           <form onSubmit={record}>
             <div className="row">
               <select
                 value={language}
-                onChange={(e) => setLanguage(e.target.value as SignLanguage)}
+                onChange={(e) => {
+                  setLanguage(e.target.value as SignLanguage);
+                  setListing(false); // each language has its own progress
+                }}
                 disabled={busy}
                 aria-label="Sign language"
               >
@@ -340,7 +427,7 @@ export default function SignRecorder() {
               </select>
             </div>
             <div className="row">
-              <button type="submit" disabled={busy || !named || camera !== "ready"}>
+              <button ref={recordButton} type="submit" disabled={busy || !named || camera !== "ready"}>
                 Record
               </button>
               <label className={`button${busy || !named ? " is-disabled" : ""}`}>
@@ -425,7 +512,7 @@ export default function SignRecorder() {
               <div className="row">
                 <button type="button" onClick={() => setReplay((n) => n + 1)}>Play again</button>
                 <button type="button" onClick={() => keep(phase.clip)}>Keep</button>
-                <button type="button" onClick={() => download(phase.clip)}>Download</button>
+                <button type="button" onClick={() => download(phase.clip, signFileName(phase.clip))}>Download</button>
                 <button type="button" className="danger" onClick={() => setPhase({ name: "ready" })}>
                   Redo
                 </button>
@@ -451,6 +538,14 @@ export default function SignRecorder() {
           {saved.length === 0 ? (
             <p className="muted">No signs yet.</p>
           ) : (
+            <>
+            <button
+              type="button"
+              disabled={ofLanguage.length === 0}
+              onClick={() => download({ signs: ofLanguage }, `signbridge-${language}.json`)}
+            >
+              Download all {language.toUpperCase()} signs ({ofLanguage.length})
+            </button>
             <ul className="saved-signs">
               {saved.map((c) => (
                 <li key={`${c.language}/${signKey(c.word)}`}>
@@ -464,11 +559,12 @@ export default function SignRecorder() {
                   >
                     Play
                   </button>
-                  <button type="button" onClick={() => download(c)}>Download</button>
+                  <button type="button" onClick={() => download(c, signFileName(c))}>Download</button>
                   <button type="button" className="danger" onClick={() => remove(c)}>Delete</button>
                 </li>
               ))}
             </ul>
+            </>
           )}
         </section>
       </main>

@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "add-signs": "node scripts/add-signs.mjs"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.2.0",
