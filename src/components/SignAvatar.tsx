@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import * as THREE from "three";
 import { VRMUtils } from "@pixiv/three-vrm";
 import { loadAvatar } from "../lib/avatar/loadAvatar";
 import { Signer } from "../lib/avatar/signer";
 import { ASL_POSES } from "../lib/avatar/aslPoses";
+import { Company, type Touch } from "../lib/avatar/company";
 import { spanOf, type Span } from "../lib/avatar/sentence";
 import { toMotion, type LivePose, type Motion } from "../lib/avatar/signMotion";
 import { PictureQuality } from "../lib/avatar/pictureQuality";
@@ -31,10 +32,16 @@ type SignAvatarProps = {
   paused?: boolean;
   /** Show the picture flipped, like a mirror. Only the view changes, never the sign. */
   mirror?: boolean;
+  /** Keep the viewer company between signs: look around, wave, and react to touches. */
+  lively?: boolean;
+  /** Someone is speaking to her. Only with `lively`. */
+  listening?: boolean;
 };
 
 /** Frame rate while the avatar only breathes. Saves CPU for the hand tracking. */
 const IDLE_FPS = 15;
+/** Frame rate while she only keeps the viewer company. Saves the battery of a phone. */
+const LIVELY_FPS = 32;
 
 /** Camera framing: view angle in degrees, and offset from the head in metres. */
 const CLOSE_UP = { angle: 19, x: -0.13, y: -0.05 }; // face and the spelling hand
@@ -49,7 +56,7 @@ const motionOf = (clip: SignClip): Motion => {
   return motion;
 };
 
-export default function SignAvatar({ item, step, rate, onSettled, upcoming = null, paused = false, mirror = false }: SignAvatarProps) {
+export default function SignAvatar({ item, step, rate, onSettled, upcoming = null, paused = false, mirror = false, lively = false, listening = false }: SignAvatarProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const signerRef = useRef<Signer | null>(null);
   // Signs use both arms. Keep the last framing at rest, so the view does not wander.
@@ -57,6 +64,13 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   if (item) wideRef.current = item.kind !== "letter";
+  else if (lively) wideRef.current = true; // her gestures use both arms
+  const [company] = useState(() => new Company());
+  company.listening = listening;
+  const aloneRef = useRef(false);
+  aloneRef.current = lively && !item;
+  /** Where a spot on the screen is, in metres from her head. Set once the scene exists. */
+  const locateRef = useRef<((x: number, y: number) => { x: number; y: number }) | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
   const [progress, setProgress] = useState(0);
 
@@ -132,6 +146,14 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
         return;
       }
 
+      locateRef.current = (clientX, clientY) => {
+        const box = host.getBoundingClientRect();
+        const half = Math.tan((camera.fov * Math.PI) / 360) * 2; // she stands 2 m away
+        const x = ((clientX - box.left) / box.width) * 2 - 1;
+        const y = 1 - ((clientY - box.top) / box.height) * 2;
+        return { x: x * half * camera.aspect + view.x, y: y * half + view.y };
+      };
+
       let visible = true;
       const visibility = new IntersectionObserver(([entry]) => {
         visible = entry.isIntersecting;
@@ -142,10 +164,10 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
       renderer.setAnimationLoop(() => {
         const now = performance.now();
         const dt = (now - last) / 1000;
-        if (!visible || pausedRef.current || (!signer.busy && dt < 1 / IDLE_FPS)) return;
+        if (!visible || pausedRef.current || dt < 1 / (aloneRef.current ? LIVELY_FPS : signer.busy ? 1000 : IDLE_FPS)) return;
         last = now;
         // Idle frames are slow on purpose, so only signing frames say anything about speed.
-        if (signer.busy && quality.frame(dt)) renderer.setPixelRatio(quality.ratio);
+        if (signer.busy && !aloneRef.current && quality.frame(dt)) renderer.setPixelRatio(quality.ratio);
         // After a hidden tab the gap can be minutes; hair physics would explode.
         signer.update(Math.min(dt, 0.1));
         aimCamera(1 - Math.exp(-dt * 5)); // glides, at the same speed at any frame rate
@@ -193,11 +215,16 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
     const signer = signerRef.current;
     if (status !== "ready" || !signer) return;
     const now = itemRef.current;
+    if (!now && lively) {
+      company.still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      signer.follow((dt) => company.next(dt), !company.still);
+      return () => company.settle();
+    }
     if (!now) signer.rest();
     else if (now.kind === "letter") signer.sign(now.char, now.seconds);
     else if (now.kind === "live") signer.follow(now.read);
     else signer.play(motionOf(now.clip), rateRef.current, now.span ?? spanOf(null, now.clip, null));
-  }, [clip, char, live, step, status]);
+  }, [clip, char, live, step, status, lively, company]);
 
   // Working out a sign takes long enough to drop frames, so do it while the previous one plays.
   useEffect(() => {
@@ -205,6 +232,32 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
     const timer = setTimeout(() => signerRef.current?.prepare(motionOf(upcoming)), 50);
     return () => clearTimeout(timer);
   }, [upcoming, status]);
+
+  const alone = lively && !item && status === "ready";
+  // On a large screen she follows the pointer, wherever on the page it is.
+  useEffect(() => {
+    if (!alone) return;
+    const look = (e: PointerEvent) => {
+      const at = locateRef.current?.(e.clientX, e.clientY);
+      if (at) company.lookAt(at.x / 0.6, at.y / 0.6);
+    };
+    window.addEventListener("pointermove", look, { passive: true });
+    return () => window.removeEventListener("pointermove", look);
+  }, [alone, company]);
+
+  const touch = (e: MouseEvent<HTMLButtonElement>) => {
+    // From the keyboard there is no spot, so greet.
+    const at = e.detail === 0 ? null : locateRef.current?.(e.clientX, e.clientY);
+    let where: Touch = "air";
+    if (at) {
+      company.lookAt(at.x / 0.6, at.y / 0.6);
+      const side = Math.abs(at.x);
+      if (Math.hypot(at.x, at.y - 0.07) < 0.16) where = "head";
+      else if (at.y < 0 && side < 0.13) where = "body";
+      else if (at.y < 0 && side < 0.32) where = "arm";
+    }
+    company.touch(where);
+  };
 
   const caption = item?.kind === "sign" ? item.label : char?.trim();
 
@@ -221,6 +274,9 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
           The 3D signer cannot run on this device.
           {!mirror && " Follow the highlighted letters instead."}
         </p>
+      )}
+      {alone && (
+        <button type="button" className="avatar-touch" onClick={touch} aria-label="Say hello to the signer" />
       )}
       {status === "ready" && caption && (
         <span

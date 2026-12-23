@@ -70,7 +70,7 @@ export default function App() {
       ) : (
         <main className="bridge">
           <SignToText onScreen={view === "sign"} />
-          <SpeechToSign />
+          <SpeechToSign onScreen={view === "speech"} />
         </main>
       )}
     </div>

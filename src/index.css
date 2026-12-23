@@ -270,6 +270,9 @@ details > :last-child { margin-bottom: 1rem; }
 .avatar.is-mirror canvas { transform: scaleX(-1); }
 .avatar-letter { position: absolute; left: var(--gap); bottom: 0.25rem; font-size: clamp(4.5rem, 20vmin, 10rem); font-weight: 800; line-height: 1; letter-spacing: -0.04em; }
 .avatar-letter.is-word { font-size: clamp(2rem, 8vmin, 4rem); }
+/* All of her can be touched. */
+.avatar-touch { position: absolute; inset: 0; width: 100%; -webkit-user-select: none; user-select: none; }
+.avatar-touch:focus-visible { outline-offset: -6px; }
 .avatar-failed { max-width: 26ch; font-size: 1.25rem; font-weight: 650; text-align: center; }
 
 .phrases { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.1rem; }

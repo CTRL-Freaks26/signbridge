@@ -531,7 +531,10 @@ export class Signer {
   private pose: HandPose | null = null;
   private recording: Recording | null = null;
   private readonly fitted = new WeakMap<Motion, Fitted>();
-  private live: (() => LivePose) | null = null;
+  private live: ((dt: number) => LivePose) | null = null;
+  /** Moving on her own rather than copying someone: softer, and with a little sway. */
+  private relaxed = false;
+  private sway = 0;
   /** The live position last worked out, and the arm states that came from it. */
   private seen: LivePose | null = null;
   private goals: { left: State | null; right: State | null } = { left: null, right: null };
@@ -621,10 +624,14 @@ export class Signer {
     this.faceGoal = motion.face?.[first] ?? null;
   }
 
-  /** Copy someone in real time. `read` returns their latest position; it is asked every frame. */
-  follow(read: () => LivePose): void {
+  /**
+   * Copy someone in real time. `read` returns their latest position; it is asked every frame.
+   * `relaxed` is for poses that are made up, not seen: they need no quick tracking.
+   */
+  follow(read: (dt: number) => LivePose, relaxed = false): void {
     this.rest();
     this.live = read;
+    this.relaxed = relaxed;
   }
 
   /** Lower the arms. */
@@ -651,7 +658,7 @@ export class Signer {
     const after = this.elapsed - this.blend;
 
     if (this.live) {
-      const pose = this.live();
+      const pose = this.live(dt);
       if (pose !== this.seen) {
         this.seen = pose;
         this.goals = fitPair(left, pose.left, right, pose.right, pose.together);
@@ -684,7 +691,7 @@ export class Signer {
    * pictures than the screen shows; this fills in between and hides tracking jitter.
    */
   private chase(arm: Arm, goal: State | null, dt: number): void {
-    mix(arm.current, arm.current, goal ?? arm.restState(), 1 - Math.exp(-dt * (goal ? 14 : 5)));
+    mix(arm.current, arm.current, goal ?? arm.restState(), 1 - Math.exp(-dt * (!goal ? 5 : this.relaxed ? 8 : 14)));
   }
 
   private start(left: State, right: State, blend: number, hold: number): void {
@@ -692,6 +699,7 @@ export class Signer {
     this.right.aim(right, blend);
     this.recording = null;
     this.live = null;
+    this.relaxed = false;
     this.faceGoal = null;
     this.blend = blend;
     this.hold = hold;
@@ -730,6 +738,13 @@ export class Signer {
   private idle(dt: number): void {
     const chest = this.vrm.humanoid.getNormalizedBoneNode("chest");
     if (chest) chest.rotation.x = Math.sin(this.time * 1.6) * 0.008;
+    // Shifting her weight. It fades out before a sign, which must stay exactly where it was made.
+    this.sway += ((this.relaxed ? 1 : 0) - this.sway) * (1 - Math.exp(-dt * 6));
+    const spine = this.vrm.humanoid.getNormalizedBoneNode("spine");
+    if (spine) {
+      spine.rotation.z = Math.sin(this.time * 0.9) * 0.022 * this.sway;
+      spine.rotation.y = Math.sin(this.time * 0.55) * 0.045 * this.sway;
+    }
     const sinceBlink = this.time - this.nextBlink;
     const blink = sinceBlink < 0 ? 0 : Math.max(0, 1 - Math.abs(sinceBlink - 0.08) / 0.08);
     this.face.update(this.faceGoal, blink, dt);

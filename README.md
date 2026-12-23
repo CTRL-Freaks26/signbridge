@@ -105,7 +105,9 @@ grammar.
 - `src/lib/avatar/signer.ts`: moves the arm and hand between shapes. It knows no language, so another
   one (such as Ugandan Sign Language) is a new pose file.
 - `public/avatar/signer.vrm`: the character, with its own licence (see `public/avatar/README.md`).
-- The 3D code and the 10 MB character load only when there is something to sign. The
+- `src/lib/avatar/company.ts`: what the signer does while waiting: looking around, waving, listening, and
+  reacting to touches. New gestures must not look like signs.
+- The 3D code and the 11 MB character load when **Speech to sign** is first opened. The
   picture is only made less sharp when that really makes it smoother; without WebGL the highlighted letters still work.
 
 ### Recording real signs

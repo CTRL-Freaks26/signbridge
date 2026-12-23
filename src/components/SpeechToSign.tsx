@@ -78,7 +78,8 @@ declare global {
   }
 }
 
-const SpeechToSign: React.FC = () => {
+/** `onScreen`: false while the other direction shows. */
+const SpeechToSign: React.FC<{ onScreen: boolean }> = ({ onScreen }) => {
   const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
   const transcriptRef = useRef('');
   const processedTextRef = useRef('');
@@ -100,8 +101,11 @@ const SpeechToSign: React.FC = () => {
   const [signLanguage, setSignLanguage] = useState<SignLanguage>('asl');
   const [words, setWords] = useState<Word[]>([]);
 
-  // The signer is a large download, so it starts only when someone is about to use it.
-  const [wanted, setWanted] = useState(false);
+  // The signer is a large download, so it starts when someone first opens this side.
+  const [wanted, setWanted] = useState(onScreen);
+  useEffect(() => {
+    if (onScreen) setWanted(true);
+  }, [onScreen]);
   const [settings, setSettings] = useState(false);
   // Playback waits for the avatar, or the first letters would pass while it downloads.
   const [avatarSettled, setAvatarSettled] = useState(false);
@@ -170,7 +174,6 @@ const SpeechToSign: React.FC = () => {
   // Typed and spoken text is already spelled and spaced, so it is formatted locally: waiting
   // for Gemma (up to 10 s) would leave the signer standing still.
   const showResult = (text: string) => {
-    setWanted(true);
     setProcessedText(text);
     setPlaybackIndex(-1);
     // The same text again changes nothing above, so start it from here.
@@ -247,7 +250,6 @@ const SpeechToSign: React.FC = () => {
       setPlaybackIndex(-1);
       setIsPlaying(false);
       setSpeechStatus('');
-      setWanted(true);
       // Phones stop listening by themselves after a pause. Sign what was said then too.
       shouldProcessSpeechRef.current = true;
       try {
@@ -291,7 +293,6 @@ const SpeechToSign: React.FC = () => {
     showResult(formatLocally(text));
   };
 
-  const showsSigner = wanted || avatarSettled;
   const done = playbackIndex < 0 ? 0 : (playbackIndex + 1) / Math.max(steps.length, 1);
 
   return (
@@ -307,7 +308,7 @@ const SpeechToSign: React.FC = () => {
 
       <div className="stage signer-stage">
         {/* Stays mounted once loaded, so the next sentence starts immediately. */}
-        {showsSigner ? (
+        {wanted && (
           <Suspense fallback={<div className="avatar"><Loader label="Downloading the signer" value={0} /></div>}>
             <SignAvatar
               item={item}
@@ -315,21 +316,10 @@ const SpeechToSign: React.FC = () => {
               rate={signRate}
               upcoming={following?.clip}
               onSettled={() => setAvatarSettled(true)}
+              lively
+              listening={isListening}
             />
           </Suspense>
-        ) : (
-          <div className="stage-message">
-            <p className="stage-title">Type a sentence, or say it</p>
-            <div className="phrases">
-              <span>Try</span>
-              {PHRASES.map((phrase) => (
-                <button key={phrase} type="button" className="btn is-quiet" onClick={() => say(phrase)}>
-                  {phrase}
-                </button>
-              ))}
-            </div>
-            <p>The signer downloads the first time (11&nbsp;MB).</p>
-          </div>
         )}
       </div>
 
@@ -384,7 +374,16 @@ const SpeechToSign: React.FC = () => {
               </label>
             </div>
           </>
-        ) : null}
+        ) : (
+          <div className="phrases">
+            <span>Try</span>
+            {PHRASES.map((phrase) => (
+              <button key={phrase} type="button" className="btn is-quiet" onClick={() => say(phrase)}>
+                {phrase}
+              </button>
+            ))}
+          </div>
+        )}
 
         {speechStatus && <p className="notice" role="alert">{speechStatus}</p>}
 
