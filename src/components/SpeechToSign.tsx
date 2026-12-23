@@ -1,6 +1,18 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import { aslAlphabet, isSignable } from '../lib/aslAlphabet';
-import { cleanTranscript } from '../lib/gemma';
+import { formatLocally } from '../lib/gemma';
+
+// Loaded only when there is something to sign: the 3D library and avatar are large, and
+// people who only use sign-to-text should not download them.
+const SignAvatar = lazy(() => import('./SignAvatar'));
+
+/** J and Z are drawn in the air, so they need longer; the gap between words needs less. */
+const letterDuration = (char: string | undefined, base: number, first: boolean): number => {
+  if (first) return letterDuration(char, base, false) + 400; // time to raise the arm
+  if (char === 'J' || char === 'Z') return base * 1.8;
+  if (char === undefined || !isSignable(char)) return base * 0.6;
+  return base;
+};
 
 interface SpeechRecognitionAlternative {
   transcript: string;
@@ -58,8 +70,29 @@ const SpeechToSign: React.FC = () => {
   // Playback state
   const [playbackIndex, setPlaybackIndex] = useState(-1);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [playbackSpeed, setPlaybackSpeed] = useState(500);
-  const timerRef = useRef<ReturnType<typeof window.setInterval> | null>(null);
+  const [playbackSpeed, setPlaybackSpeed] = useState(700);
+
+  // Letters whose illustration is missing; their tile shows the letter instead.
+  const [missingImages, setMissingImages] = useState<ReadonlySet<string>>(new Set());
+  // Playback waits for the avatar, or the first letters would pass while it downloads.
+  const [avatarSettled, setAvatarSettled] = useState(false);
+
+  // One entry per character. Punctuation is dropped so playback never pauses on it.
+  const words = processedText
+    .toUpperCase()
+    .split(/\s+/)
+    .map((word) => [...word].filter(isSignable).join(''))
+    .filter(Boolean);
+  const letters = words.join(' ');
+  const currentChar = playbackIndex >= 0 ? letters[playbackIndex] : undefined;
+
+  // Typed and spoken text is already spelled and spaced, so it is formatted locally: waiting
+  // for Gemma (up to 10 s) would leave the signer standing still.
+  const showResult = (text: string) => {
+    setProcessedText(text);
+    setPlaybackIndex(-1);
+    setIsPlaying(Boolean(text.trim()));
+  };
 
   useEffect(() => {
     const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -97,7 +130,7 @@ const SpeechToSign: React.FC = () => {
       setIsListening(false);
       if (!shouldProcessSpeechRef.current) return;
       shouldProcessSpeechRef.current = false;
-      void cleanTranscript(transcriptRef.current).then(setProcessedText);
+      showResult(formatLocally(transcriptRef.current));
     };
 
     return () => {
@@ -136,56 +169,46 @@ const SpeechToSign: React.FC = () => {
     }
   };
 
-  const handleManualSubmit = async (e: React.FormEvent) => {
+  const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setProcessedText(await cleanTranscript(manualInput));
-    setPlaybackIndex(-1);
-    setIsPlaying(false);
+    showResult(formatLocally(manualInput));
   };
 
-  // 2. Playback Logic
+  // 2. Playback Logic: show one character, wait for its duration, move to the next.
   useEffect(() => {
-    if (isPlaying) {
-      timerRef.current = setInterval(() => {
-        setPlaybackIndex((prev) => {
-          const words = processedText.toUpperCase().split(' ');
-          const totalChars = words.join(' ').length;
-          if (prev >= totalChars - 1) {
-            setIsPlaying(false);
-            return prev;
-          }
-          return prev + 1;
-        });
-      }, playbackSpeed);
-    } else {
-      if (timerRef.current) clearInterval(timerRef.current);
-    }
-    return () => { if (timerRef.current) clearInterval(timerRef.current); };
-  }, [isPlaying, playbackSpeed, processedText]);
+    if (!isPlaying || !avatarSettled) return;
+    const wait = playbackIndex < 0 ? 0 : letterDuration(currentChar, playbackSpeed, playbackIndex === 0);
+    const timer = setTimeout(() => {
+      if (playbackIndex >= letters.length - 1) {
+        setIsPlaying(false);
+        setPlaybackIndex(-1);
+      } else {
+        setPlaybackIndex(playbackIndex + 1);
+      }
+    }, wait);
+    return () => clearTimeout(timer);
+  }, [isPlaying, avatarSettled, playbackIndex, currentChar, playbackSpeed, letters.length]);
 
   // 3. Rendering Helper
   const renderCards = () => {
-    const words = processedText.toUpperCase().split(' ');
-    
     return words.map((word, wordIdx) => (
       <div key={wordIdx} className="speech-word">
         {word.split('').map((char, charIdx) => {
           // Calculate global index for highlighting
-          const globalIdx = words.slice(0, wordIdx).join(' ').length + charIdx;
+          // (each earlier word also takes one space).
+          const globalIdx = words.slice(0, wordIdx).reduce((n, w) => n + w.length + 1, 0) + charIdx;
           const isHighlighted = playbackIndex === globalIdx;
           
-          if (!isSignable(char)) return null;
-
           return (
             <div 
               key={charIdx}
-              className={`speech-card${isHighlighted ? ' is-highlighted' : ''}`}
+              className={`speech-card${isHighlighted ? ' is-highlighted' : ''}${missingImages.has(char) ? ' is-placeholder' : ''}`}
             >
               <img 
                 src={aslAlphabet[char]} 
                 alt={`ASL sign for ${char}`} 
                 className="speech-card-image"
-                onError={(e) => e.currentTarget.parentElement?.classList.add('is-placeholder')}
+                onError={() => setMissingImages((prev) => new Set(prev).add(char))}
               />
               <span className="speech-card-placeholder" aria-hidden="true">{char}</span>
             </div>
@@ -247,12 +270,24 @@ const SpeechToSign: React.FC = () => {
         </div>
       </div>
 
+      {/* Stays mounted once loaded, so the next sentence starts immediately. */}
+      {(processedText || avatarSettled) && (
+        <Suspense fallback={<div className="avatar muted" role="status">Loading the signer…</div>}>
+          <SignAvatar
+            char={currentChar ?? null}
+            step={playbackIndex}
+            seconds={letterDuration(currentChar, playbackSpeed, playbackIndex === 0) / 1000}
+            onSettled={() => setAvatarSettled(true)}
+          />
+        </Suspense>
+      )}
+
       {/* Playback Controls */}
       {processedText && (
         <>
           <div className="speech-playback">
             <button 
-              onClick={() => { setPlaybackIndex(-1); setIsPlaying(false); }}
+              onClick={() => { setPlaybackIndex(-1); setIsPlaying(true); }}
               aria-label="Replay"
             >
               🔄 Replay
@@ -269,7 +304,7 @@ const SpeechToSign: React.FC = () => {
             <label htmlFor="playback-speed">Playback speed</label>
             <input 
               id="playback-speed"
-              type="range" min="100" max="1000" step="100" 
+              type="range" min="300" max="1500" step="100" 
               value={playbackSpeed} 
               onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
               aria-label="Adjust playback speed"

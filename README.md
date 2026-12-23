@@ -14,7 +14,7 @@ License: MIT.
 ## Features
 
 - **Sign → Text/Speech.** The camera recognises signs you have trained. **Clean up with AI** asks Gemma to fix spacing and spelling. **Speak** reads the sentence aloud with the browser's text-to-speech.
-- **Speech → Sign.** Type text or dictate it; the result is spelled out letter by letter as sign cards (see below).
+- **Speech → Sign.** Type text or dictate it; a 3D avatar fingerspells it in ASL (see below).
 - **Fails open.** If the API key is missing, the model errors, or the call takes longer than 10 seconds, a local spacing and sentence-case formatter is used instead, so the app never blocks.
 
 ## Tech stack
@@ -84,9 +84,19 @@ are computed on the unmirrored image.
 
 Type text under **Manual Input** and press **Convert**, or use a supported browser's speech
 recognition and press **Stop Listening** when finished. The result is displayed as normalized,
-sentence-cased text and spelled letter by letter. This formatting does not infer meaning, fix
+sentence-cased text and a 3D avatar fingerspells it, with the current letter highlighted below. This formatting does not infer meaning, fix
 recognition mistakes, or translate English grammar into ASL grammar. Letter illustrations can be
 added under `public/asl/`; until then, letter tiles display as text.
+
+### The signing avatar
+
+- `src/lib/avatar/aslPoses.ts`: hand shapes for A-Z and 0-9 as joint angles. J and Z also have a movement.
+  **A fluent signer still needs to review these.** Fix a letter by editing its numbers.
+- `src/lib/avatar/signer.ts`: moves the arm and hand between shapes. It knows no language, so another
+  one (such as Ugandan Sign Language) is a new pose file.
+- `public/avatar/signer.vrm`: the character, with its own licence (see `public/avatar/README.md`).
+- The 3D code and the 10 MB character load only when there is something to sign. On slow devices the
+  avatar lowers its resolution; without WebGL the letter cards still work.
 
 ### Sharing a dataset
 
@@ -113,6 +123,7 @@ To avoid merge conflicts, only edit files you own. Change `src/types.ts` by team
 | `src/hooks/useSignRecognizer.ts`     | Sign engine  | Main hook                                  |
 | `src/components/SignToText.tsx`      | Sign engine  | Camera + training UI                       |
 | `src/components/SpeechToSign.tsx`    | Teammate B   | Speech recognition and ASL letter cards    |
+| `src/components/SignAvatar.tsx`, `src/lib/avatar/` | Sign engine | 3D signing avatar          |
 | `src/components/SpeakButton.tsx`     | Teammate B   | Text-to-speech button                      |
 | `src/lib/gemma.ts`                   | Teammate C   | `cleanTranscript` (Gemma + local fallback) and `simplifyForSign` |
 | `src/App.tsx`, `src/App.css`         | Teammate C   | Header, tabs, cleanup panel, speak         |
