@@ -14,7 +14,7 @@ import * as THREE from "three";
 import type { VRM, VRMHumanBoneName } from "@pixiv/three-vrm";
 import { RELAXED, type Finger, type HandPose, type PoseSet, type Vec3 } from "./aslPoses";
 import { SIGN_LEAD_IN_S } from "./signClip";
-import type { ArmKey, Motion, Side } from "./signMotion";
+import type { ArmKey, LivePose, Motion, Side } from "./signMotion";
 
 const FINGERS = ["Index", "Middle", "Ring", "Little"] as const;
 const JOINTS = ["Proximal", "Intermediate", "Distal"] as const;
@@ -259,6 +259,7 @@ export class Signer {
   private readonly right: Arm;
   private pose: HandPose | null = null;
   private recording: Recording | null = null;
+  private live: (() => LivePose) | null = null;
   private elapsed = 0;
   private blend = REST_BLEND_S;
   private hold = 0;
@@ -316,6 +317,12 @@ export class Signer {
     this.recording = { times: motion.times, rate, left, right };
   }
 
+  /** Copy someone in real time. `read` returns their latest position; it is asked every frame. */
+  follow(read: () => LivePose): void {
+    this.rest();
+    this.live = read;
+  }
+
   /** Lower the arms. */
   rest(): void {
     this.pose = null;
@@ -327,7 +334,7 @@ export class Signer {
 
   /** True while the arms are moving, so the caller can render less often when nothing happens. */
   get busy(): boolean {
-    return this.elapsed < this.blend + this.hold;
+    return this.live !== null || this.elapsed < this.blend + this.hold;
   }
 
   update(dt: number): void {
@@ -336,7 +343,11 @@ export class Signer {
     const { left, right } = this;
     const after = this.elapsed - this.blend;
 
-    if (this.recording && after > 0) {
+    if (this.live) {
+      const pose = this.live();
+      this.chase(left, pose.left, dt);
+      this.chase(right, pose.right, dt);
+    } else if (this.recording && after > 0) {
       this.sample(this.recording, after * this.recording.rate);
     } else {
       const t = ease(Math.min(this.elapsed / this.blend, 1));
@@ -354,10 +365,20 @@ export class Signer {
     this.vrm.update(dt);
   }
 
+  /**
+   * Move part of the way to the newest position on every drawn frame. The camera delivers fewer
+   * pictures than the screen shows; this fills in between and hides tracking jitter.
+   */
+  private chase(arm: Arm, key: ArmKey | null, dt: number): void {
+    const goal = key ? arm.recorded(key) : arm.restState();
+    mix(arm.current, arm.current, goal, 1 - Math.exp(-dt * (key ? 14 : 5)));
+  }
+
   private start(left: State, right: State, blend: number, hold: number): void {
     this.left.aim(left);
     this.right.aim(right);
     this.recording = null;
+    this.live = null;
     this.blend = blend;
     this.hold = hold;
     this.elapsed = 0;

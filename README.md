@@ -104,7 +104,9 @@ Open **Record a sign** (`#record`), choose ASL or USL, type the word and perform
 file. The avatar plays it back so you can keep or redo it. Kept signs work at once in that browser;
 to ship one with the app, download it and add it to `src/signs/` (see `src/signs/README.md`).
 
-Tracking runs after filming, frame by frame, so a slow laptop gives the same quality and only takes
+While you practise, the avatar copies you live like a mirror, and badges show whether the camera
+sees your shoulders and each hand. The recording itself is read more carefully:
+tracking runs after filming, frame by frame, so a slow laptop gives the same quality and only takes
 longer. The video never leaves the browser and is not saved. Facial expression, which carries
 grammar in both languages, is not captured yet, and word order stays English.
 

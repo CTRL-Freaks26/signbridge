@@ -13,27 +13,19 @@ const MODEL_URL = `${import.meta.env.BASE_URL}hand_landmarker.task`;
  * Create a HandLandmarker in VIDEO mode (it tracks between frames, which is
  * faster and steadier than treating each frame as an unrelated photo).
  * Tries the GPU first and falls back to CPU if the GPU delegate fails.
- * Recordings pass "CPU" (steady results matter more than live speed) and a lower `confidence`,
- * because losing a blurred hand halfway through a sign is worse than an uncertain guess.
  */
-export async function createHandLandmarker(
-  prefer: "GPU" | "CPU" = "GPU",
-  confidence = 0.5,
-): Promise<HandLandmarker> {
+export async function createHandLandmarker(): Promise<HandLandmarker> {
   const fileset = await FilesetResolver.forVisionTasks(WASM_URL);
 
   const make = (delegate: "GPU" | "CPU") =>
     HandLandmarker.createFromOptions(fileset, {
       baseOptions: { modelAssetPath: MODEL_URL, delegate },
       runningMode: "VIDEO",
-      minHandDetectionConfidence: confidence,
-      minHandPresenceConfidence: confidence,
-      minTrackingConfidence: confidence,
       numHands: 2, // sign language uses both hands; features are padded to a fixed length
     });
 
   try {
-    return await make(prefer);
+    return await make("GPU");
   } catch (err) {
     console.warn("GPU delegate unavailable, falling back to CPU:", err);
     return await make("CPU");

@@ -1,6 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { SignClip, SignLanguage } from "../lib/avatar/signClip";
+import type { LivePose } from "../lib/avatar/signMotion";
+import type { SignItem } from "./SignAvatar";
 import {
   deleteSign,
   LANGUAGE_NAMES,
@@ -21,6 +23,8 @@ type Phase =
   | { name: "filming" }
   | { name: "tracking"; percent: number }
   | { name: "review"; clip: SignClip };
+
+type Seen = { body: boolean; left: boolean; right: boolean };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -58,6 +62,69 @@ export default function SignRecorder() {
   const [saved, setSaved] = useState<SignClip[]>([]);
   // Raising this number makes the avatar perform the sign again.
   const [replay, setReplay] = useState(0);
+
+  // ---- Live copy: the avatar mirrors the signer, so mistakes show before recording ----
+  const [live, setLive] = useState(true);
+  const [seen, setSeen] = useState<Seen | null>(null); // null while the trackers load
+  const [speed, setSpeed] = useState(0); // camera pictures read per second
+  const livePose = useRef<LivePose>({ left: null, right: null });
+  const [liveItem] = useState<SignItem>(() => ({ kind: "live", read: () => livePose.current }));
+  // Reading a recording needs the trackers, and in review the avatar shows the recording.
+  const copying =
+    live && camera === "ready" && phase.name !== "tracking" && phase.name !== "review";
+  useEffect(() => {
+    if (!copying) return;
+    let stopped = false;
+    const run = async () => {
+      const [{ getFrameReader }, { LiveMotion }] = await Promise.all([
+        import("../lib/avatar/frameReader"),
+        import("../lib/avatar/signMotion"),
+      ]);
+      const reader = await getFrameReader();
+      const motion = new LiveMotion();
+      let last = performance.now();
+      let shown = "";
+      let counted = 0;
+      let countedFrom = last;
+      while (!stopped) {
+        const video = videoRef.current;
+        // A hidden tab gets no new pictures, and need not use the processor.
+        if (!video || video.readyState < 2 || document.hidden) {
+          await wait(200);
+          continue;
+        }
+        const now = performance.now();
+        const frame = await reader.read(video, (now - last) / 1000);
+        last = now;
+        if (stopped) return;
+        livePose.current = motion.next(frame, now / 1000);
+        const next: Seen = { body: !!frame, left: !!frame?.left, right: !!frame?.right };
+        // Re-render only when something changed, not for every camera picture.
+        if (JSON.stringify(next) !== shown) {
+          shown = JSON.stringify(next);
+          setSeen(next);
+        }
+        counted++;
+        if (now - countedFrom > 2000) {
+          setSpeed(Math.round((counted * 1000) / (now - countedFrom)));
+          counted = 0;
+          countedFrom = now;
+        }
+        // Never faster than the camera.
+        await wait(Math.max(0, 33 - (performance.now() - now)));
+      }
+    };
+    run().catch((err) => {
+      console.warn("SignBridge: live copying stopped.", err);
+      if (stopped) return;
+      setLive(false);
+      setMessage("The avatar cannot copy you live on this device. Recording still works.");
+    });
+    return () => {
+      stopped = true;
+      livePose.current = { left: null, right: null };
+    };
+  }, [copying]);
 
   const refresh = useCallback(() => {
     listSavedSigns()
@@ -161,6 +228,12 @@ export default function SignRecorder() {
   };
 
   const busy = phase.name !== "ready";
+  const avatarItem: SignItem | null =
+    phase.name === "review"
+      ? { kind: "sign", label: phase.clip.word, clip: phase.clip }
+      : copying
+        ? liveItem
+        : null;
   const named = signKey(word) !== "";
   const exists = saved.some((c) => c.language === language && signKey(c.word) === signKey(word));
 
@@ -193,6 +266,20 @@ export default function SignRecorder() {
               <div className="camera-live" role="status">● Sign now</div>
             )}
           </div>
+
+          {copying && (
+            <ul className="seen" aria-label="What the camera sees">
+              {seen === null ? (
+                <li>Starting movement tracking…</li>
+              ) : (
+                (["body", "left", "right"] as const).map((part) => (
+                  <li key={part} className={seen[part] ? "is-seen" : ""}>
+                    {seen[part] ? "✓" : "✗"} {{ body: "Shoulders", left: "Left hand", right: "Right hand" }[part]}
+                  </li>
+                ))
+              )}
+            </ul>
+          )}
 
           <form onSubmit={record}>
             <div className="row">
@@ -258,7 +345,17 @@ export default function SignRecorder() {
         </section>
 
         <section className="panel" aria-labelledby="review-title">
-          <h2 id="review-title">{phase.name === "review" ? `Check "${phase.clip.word}"` : "Result"}</h2>
+          <h2 id="review-title">
+            {phase.name === "review" ? `Check "${phase.clip.word}"` : "Avatar"}
+          </h2>
+          <Suspense fallback={<div className="avatar muted" role="status">Loading the signer…</div>}>
+            <SignAvatar
+              item={avatarItem}
+              step={replay}
+              rate={1}
+              paused={phase.name === "tracking"}
+            />
+          </Suspense>
           {phase.name === "tracking" && (
             <>
               <p role="status">Reading the movement… This can take up to a minute.</p>
@@ -276,13 +373,6 @@ export default function SignRecorder() {
           )}
           {phase.name === "review" ? (
             <>
-              <Suspense fallback={<div className="avatar muted" role="status">Loading the signer…</div>}>
-                <SignAvatar
-                  item={{ kind: "sign", label: phase.clip.word, clip: phase.clip }}
-                  step={replay}
-                  rate={1}
-                />
-              </Suspense>
               <p>Would a signer understand this?</p>
               <div className="row">
                 <button type="button" onClick={() => setReplay((n) => n + 1)}>Play again</button>
@@ -295,7 +385,17 @@ export default function SignRecorder() {
             </>
           ) : (
             phase.name !== "tracking" && (
-              <p className="muted">After recording, the avatar performs your sign here.</p>
+              <>
+                <label className="check">
+                  <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
+                  Copy me live
+                </label>
+                <p className="muted">
+                  {live
+                    ? `Works like a mirror. If an arm drops, the camera has lost that hand.${speed ? ` Reading ${speed} pictures per second.` : ""}`
+                    : "After recording, the avatar performs your sign here."}
+                </p>
+              </>
             )
           )}
 

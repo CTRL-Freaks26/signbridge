@@ -1,9 +1,10 @@
 /** Turns a recorded sign (points in space) into arm positions and hand shapes for the avatar. */
 import * as THREE from "three";
 import type { Finger, HandPose, Thumb, Vec3 } from "./aslPoses";
-import type { SignClip } from "./signClip";
+import type { ClipFrame, SignClip } from "./signClip";
 
 export type Side = "left" | "right";
+const SIDES: Side[] = ["left", "right"];
 
 /** One arm at one moment, written as if it were a RIGHT arm (left arms are mirrored). */
 export type ArmKey = {
@@ -152,36 +153,69 @@ export function readHand(points: Vec3[]): HandPose {
   };
 }
 
+type ArmSide = { side: Side; body: Vec3[] };
+
+/** Shoulder to elbow to wrist, in metres. */
+function measureArm({ side, body }: ArmSide): number {
+  const { shoulder, elbow, wrist } = BODY[side];
+  return v(body[shoulder]).distanceTo(v(body[elbow])) + v(body[elbow]).distanceTo(v(body[wrist]));
+}
+
+const median = (list: number[]) => [...list].sort((a, b) => a - b)[list.length >> 1];
+
+function armKey({ side, body }: ArmSide, hand: Vec3[], armLength: number): ArmKey {
+  const flip = side === "left" ? mirror : (p: Vec3) => p;
+  const { shoulder, elbow, wrist } = BODY[side];
+  // Both wrists are measured from ONE point (between the shoulders) with one scale, so
+  // hands that touch in the recording also touch on the avatar.
+  const centre = v(body[0]).add(v(body[1])).multiplyScalar(0.5);
+  const w = v(body[wrist]).sub(centre).divideScalar(armLength);
+  const e = v(body[elbow]).sub(v(body[shoulder])).normalize();
+  return { wrist: flip(arr(w)), elbow: flip(arr(e)), hand: readHand(hand.map(flip)) };
+}
+
 /** Turn a recording into arm positions and hand shapes that fit any avatar. */
 export function toMotion(clip: SignClip): Motion {
   const body = smooth(clip.frames.map((f) => f.body), 1.6);
-  // One arm length for the whole clip (median), so depth noise cannot make the avatar "breathe".
-  const lengths = body
-    .flatMap((b) =>
-      (["left", "right"] as const).map((s) => {
-        const { shoulder, elbow, wrist } = BODY[s];
-        return v(b[shoulder]).distanceTo(v(b[elbow])) + v(b[elbow]).distanceTo(v(b[wrist]));
-      }),
-    )
-    .sort((a, b) => a - b);
-  const armLength = lengths[Math.floor(lengths.length / 2)] || 0.5;
-
+  // One arm length for the whole clip, so depth noise cannot make the avatar "breathe".
+  const armLength =
+    median(body.flatMap((b) => SIDES.map((side) => measureArm({ side, body: b })))) || 0.5;
   const arm = (side: Side): ArmKey[] | null => {
     const filled = fillGaps(clip.frames.map((f) => f[side]));
     if (!filled) return null; // hand never clearly seen: a one-handed sign
     const hands = smooth(filled, 1);
-    const flip = side === "left" ? mirror : (p: Vec3) => p;
-    const { shoulder, elbow, wrist } = BODY[side];
-    return body.map((b, i) => {
-      // Both wrists are measured from ONE point (between the shoulders) with one scale, so
-      // hands that touch in the recording also touch on the avatar.
-      const centre = v(b[0]).add(v(b[1])).multiplyScalar(0.5);
-      const w = v(b[wrist]).sub(centre).divideScalar(armLength);
-      const e = v(b[elbow]).sub(v(b[shoulder])).normalize();
-      return { wrist: flip(arr(w)), elbow: flip(arr(e)), hand: readHand(hands[i].map(flip)) };
-    });
+    return body.map((b, i) => armKey({ side, body: b }, hands[i], armLength));
   };
-
   const times = clip.frames.map((f) => f.t);
   return { duration: times[times.length - 1], times, left: arm("left"), right: arm("right") };
+}
+
+/** Where the arms are right now; null for an arm whose hand the camera cannot see. */
+export type LivePose = { left: ArmKey | null; right: ArmKey | null };
+
+/** Like toMotion, but for frames that are still arriving, so it can only look back. */
+export class LiveMotion {
+  private lengths: number[] = [];
+  private readonly lastHand: Record<Side, { points: Vec3[]; at: number } | null> = {
+    left: null,
+    right: null,
+  };
+
+  /** `now` in seconds. */
+  next(frame: ClipFrame | null, now: number): LivePose {
+    if (!frame) return { left: null, right: null };
+    this.lengths.push(...SIDES.map((side) => measureArm({ side, body: frame.body })));
+    this.lengths = this.lengths.slice(-120);
+    const armLength = median(this.lengths) || 0.5;
+    const arm = (side: Side): ArmKey | null => {
+      const seen = frame[side];
+      if (seen) this.lastHand[side] = { points: seen, at: now };
+      const last = this.lastHand[side];
+      // Bridge a blink of the tracker. After that, dropping the arm SHOWS the signer that the
+      // camera has lost their hand.
+      if (!last || now - last.at > 0.4) return null;
+      return armKey({ side, body: frame.body }, last.points, armLength);
+    };
+    return { left: arm("left"), right: arm("right") };
+  }
 }

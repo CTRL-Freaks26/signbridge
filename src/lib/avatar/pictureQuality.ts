@@ -9,6 +9,9 @@ const SLOW_FRAME_S = 1 / 24;
 const FAST_FRAME_S = 1 / 45;
 /** Frames averaged before deciding, so one hiccup changes nothing. */
 const WINDOW = 20;
+/** On a very slow device 20 frames take too long; a few long ones are proof enough. */
+const WINDOW_S = 1;
+const FEWEST = 3;
 const STEP = 0.7;
 const MIN_RATIO = 0.35;
 
@@ -33,7 +36,8 @@ export class PictureQuality {
   /** Report one frame's duration. Returns true when `ratio` changed. */
   frame(seconds: number): boolean {
     this.sum += seconds;
-    if (++this.frames < WINDOW) return false;
+    this.frames++;
+    if (this.frames < WINDOW && !(this.sum > WINDOW_S && this.frames >= FEWEST)) return false;
     const average = this.sum / this.frames;
     this.sum = 0;
     this.frames = 0;

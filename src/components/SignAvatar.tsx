@@ -4,14 +4,15 @@ import { VRMUtils } from "@pixiv/three-vrm";
 import { loadAvatar } from "../lib/avatar/loadAvatar";
 import { Signer } from "../lib/avatar/signer";
 import { ASL_POSES } from "../lib/avatar/aslPoses";
-import { toMotion } from "../lib/avatar/signMotion";
+import { toMotion, type LivePose } from "../lib/avatar/signMotion";
 import { PictureQuality } from "../lib/avatar/pictureQuality";
 import type { SignClip } from "../lib/avatar/signClip";
 
-/** One thing to sign: a letter (or a space, which relaxes the hand), or a recorded sign. */
+/** What to do: a letter (or a space, which relaxes the hand), a recorded sign, or copy someone live. */
 export type SignItem =
   | { kind: "letter"; char: string; seconds: number }
-  | { kind: "sign"; label: string; clip: SignClip };
+  | { kind: "sign"; label: string; clip: SignClip }
+  | { kind: "live"; read: () => LivePose };
 
 type SignAvatarProps = {
   /** What to sign now, or null to lower the arms. */
@@ -22,6 +23,8 @@ type SignAvatarProps = {
   rate: number;
   /** Called once the avatar can sign, or has failed for good, so playback may begin. */
   onSettled?: () => void;
+  /** Stop drawing, to leave the processor to something more urgent. */
+  paused?: boolean;
 };
 
 /** Frame rate while the avatar only breathes. Saves CPU for the hand tracking. */
@@ -33,12 +36,14 @@ const WIDE = { angle: 25, x: 0, y: -0.17 }; // both arms, down to the waist
 
 
 /** 3D character that fingerspells and performs recorded signs. Decorative for screen readers: the text is shown beside it. */
-export default function SignAvatar({ item, step, rate, onSettled }: SignAvatarProps) {
+export default function SignAvatar({ item, step, rate, onSettled, paused = false }: SignAvatarProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const signerRef = useRef<Signer | null>(null);
-  // Recorded signs use both arms. Keep the last framing at rest, so the view does not wander.
+  // Signs use both arms. Keep the last framing at rest, so the view does not wander.
   const wideRef = useRef(false);
-  if (item) wideRef.current = item.kind === "sign";
+  const pausedRef = useRef(paused);
+  pausedRef.current = paused;
+  if (item) wideRef.current = item.kind !== "letter";
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
 
   // ---- Scene: created once ----
@@ -121,7 +126,7 @@ export default function SignAvatar({ item, step, rate, onSettled }: SignAvatarPr
       renderer.setAnimationLoop(() => {
         const now = performance.now();
         const dt = (now - last) / 1000;
-        if (!visible || (!signer.busy && dt < 1 / IDLE_FPS)) return;
+        if (!visible || pausedRef.current || (!signer.busy && dt < 1 / IDLE_FPS)) return;
         last = now;
         // Idle frames are slow on purpose, so only signing frames say anything about speed.
         if (signer.busy && quality.frame(dt)) renderer.setPixelRatio(quality.ratio);
@@ -167,19 +172,21 @@ export default function SignAvatar({ item, step, rate, onSettled }: SignAvatarPr
   rateRef.current = rate;
   const clip = item?.kind === "sign" ? item.clip : null;
   const char = item?.kind === "letter" ? item.char : null;
+  const live = item?.kind === "live";
   useEffect(() => {
     const signer = signerRef.current;
     if (status !== "ready" || !signer) return;
     const now = itemRef.current;
     if (!now) signer.rest();
     else if (now.kind === "letter") signer.sign(now.char, now.seconds);
+    else if (now.kind === "live") signer.follow(now.read);
     else signer.play(toMotion(now.clip), rateRef.current);
-  }, [clip, char, step, status]);
+  }, [clip, char, live, step, status]);
 
-  const caption = item?.kind === "sign" ? item.label : item?.char.trim();
+  const caption = item?.kind === "sign" ? item.label : char?.trim();
 
   return (
-    <div className="avatar" ref={hostRef}>
+    <div className={`avatar${live ? " is-mirror" : ""}`} ref={hostRef}>
       {status === "loading" && <p role="status">Loading the signer…</p>}
       {status === "failed" && (
         <p role="status">The 3D signer cannot run on this device. Use the letters below.</p>
