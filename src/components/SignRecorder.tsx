@@ -25,18 +25,18 @@ type Phase =
   | { name: "tracking"; percent: number }
   | { name: "review"; clip: SignClip };
 
-type Seen = { body: boolean; left: boolean; right: boolean };
+type Seen = { face: boolean; body: boolean; left: boolean; right: boolean };
 
-const REST: LivePose = { left: null, right: null, together: null };
+const REST: LivePose = { left: null, right: null, together: null, face: null };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** What was understood, so a problem is visible before the sign is kept. */
 function summary(clip: SignClip, filmed: number): string {
   const kept = clip.frames[clip.frames.length - 1].t;
-  const seen = (side: "left" | "right") =>
+  const seen = (side: "left" | "right" | "face") =>
     Math.round((clip.frames.filter((f) => f[side]).length / clip.frames.length) * 100);
-  return `Kept ${kept.toFixed(1)} of ${filmed.toFixed(1)} seconds. Left hand seen ${seen("left")}% of the time, right hand ${seen("right")}%.`;
+  return `Kept ${kept.toFixed(1)} of ${filmed.toFixed(1)} seconds. Left hand seen ${seen("left")}% of the time, right hand ${seen("right")}%, face ${seen("face")}%.`;
 }
 
 function download(clip: SignClip) {
@@ -93,6 +93,8 @@ export default function SignRecorder() {
       let last = performance.now();
       let shown = "";
       let counted = 0;
+      let turn = 0;
+      let faceSeen = false;
       let countedFrom = last;
       while (!stopped) {
         const video = videoRef.current;
@@ -102,11 +104,14 @@ export default function SignRecorder() {
           continue;
         }
         const now = performance.now();
-        const frame = await reader.read(video, (now - last) / 1000);
+        // Faces change more slowly than hands, so reading every second one is enough here.
+        const withFace = turn++ % 2 === 0;
+        const frame = await reader.read(video, (now - last) / 1000, withFace);
+        if (withFace) faceSeen = !!frame?.face;
         last = now;
         if (stopped) return;
         livePose.current = motion.next(frame, now / 1000, interlockRef.current);
-        const next: Seen = { body: !!frame, left: !!frame?.left, right: !!frame?.right };
+        const next: Seen = { face: faceSeen, body: !!frame, left: !!frame?.left, right: !!frame?.right };
         // Re-render only when something changed, not for every camera picture.
         if (JSON.stringify(next) !== shown) {
           shown = JSON.stringify(next);
@@ -299,9 +304,9 @@ export default function SignRecorder() {
               {seen === null ? (
                 <li>Starting movement tracking…</li>
               ) : (
-                (["body", "left", "right"] as const).map((part) => (
+                (["face", "body", "left", "right"] as const).map((part) => (
                   <li key={part} className={seen[part] ? "is-seen" : ""}>
-                    {seen[part] ? "✓" : "✗"} {{ body: "Shoulders", left: "Left hand", right: "Right hand" }[part]}
+                    {seen[part] ? "✓" : "✗"} {{ face: "Face", body: "Shoulders", left: "Left hand", right: "Right hand" }[part]}
                   </li>
                 ))
               )}
@@ -366,6 +371,7 @@ export default function SignRecorder() {
           <p role="status">{message}</p>
           <ul className="muted tips">
             <li>Show your head, your shoulders and both hands, with light in front of you.</li>
+            <li>Start with a neutral face, then use your face as you normally would when signing.</li>
             <li>Start with your hands resting. Waiting before and after the sign is cut off.</li>
             <li>The video stays on this computer and is thrown away. Only movement points are kept.</li>
           </ul>

@@ -6,6 +6,7 @@
  * The video never leaves the browser and is not stored: only the points are kept.
  */
 import { getFrameReader, round } from "./frameReader";
+import { neutralFace } from "./face";
 import type { ClipFrame, SignClip, SignLanguage } from "./signClip";
 import { trimClip } from "./signMotion";
 
@@ -76,7 +77,9 @@ export async function trackVideo(
     if (!frames.some((f) => f.left || f.right)) {
       throw new Error("No hands were seen. Try more light and keep your hands in view.");
     }
-    return { clip: trimClip({ version: 1, language, word, frames }), filmed: duration };
+    // The first third of a second, before trimming: the signer is still getting ready.
+    const neutral = neutralFace(frames.slice(0, 8).flatMap((f) => f.face ?? []));
+    return { clip: trimClip({ version: 1, language, word, frames, neutral }), filmed: duration };
   } finally {
     video.removeAttribute("src");
     video.load();

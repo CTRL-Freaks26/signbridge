@@ -1,6 +1,7 @@
 /** Turns a recorded sign (points in space) into arm positions and hand shapes for the avatar. */
 import * as THREE from "three";
 import type { Finger, HandPose, Thumb, Vec3 } from "./aslPoses";
+import { neutralFace, readFaces, toFaceKey, CALM_FACE, type FaceFrame, type FaceKey } from "./face";
 import type { ClipFrame, SignClip } from "./signClip";
 
 export type Side = "left" | "right";
@@ -21,6 +22,8 @@ export type Motion = {
   right: ArmKey[] | null;
   /** For every frame, how the hands meet; null while they are apart. */
   together: (Together | null)[];
+  /** Null when the recording has no usable face. */
+  face: FaceKey[] | null;
 };
 
 /** Hands that touch. Angles alone cannot keep them touching on a body with other proportions. */
@@ -267,16 +270,21 @@ export function toMotion(clip: SignClip): Motion {
     together: body.map((b, i) =>
       left && right ? readTogether(b, left[i], right[i], clip.interlock ?? false) : null,
     ),
+    face: readFaces(clip.frames.map((f) => f.face), clip.neutral),
   };
 }
 
 /** Where the arms are right now; null for an arm whose hand the camera cannot see. */
-export type LivePose = { left: ArmKey | null; right: ArmKey | null; together: Together | null };
-export const NO_POSE: LivePose = { left: null, right: null, together: null };
+export type LivePose = { left: ArmKey | null; right: ArmKey | null; together: Together | null; face: FaceKey | null };
+export const NO_POSE: LivePose = { left: null, right: null, together: null, face: null };
 
 /** Like toMotion, but for frames that are still arriving, so it can only look back. */
 export class LiveMotion {
   private lengths: number[] = [];
+  private faces: FaceFrame[] = [];
+  private neutral: FaceFrame | null = null;
+  private face: FaceKey | null = null;
+  private faceSeen = -Infinity;
   private readonly lastHand: Record<Side, { points: Vec3[]; at: number } | null> = {
     left: null,
     right: null,
@@ -303,12 +311,21 @@ export class LiveMotion {
       // Hidden by the other hand, not lost: keep its last shape, or guess a matching one.
       return last && now - last.at < 5 ? last.points : other.map(mirror);
     };
+    if (frame.face) {
+      this.faceSeen = now;
+      this.faces.push(frame.face);
+      // Neutral is the usual face of the last while. Work it out rarely once it is known.
+      if (this.faces.length < 20 || this.faces.length % 20 === 0) this.neutral = neutralFace(this.faces);
+      if (this.faces.length >= 240) this.faces = this.faces.slice(-160);
+      this.face = toFaceKey(frame.face, this.neutral!, this.face ?? CALM_FACE);
+    } else if (now - this.faceSeen > 1) this.face = null;
     const left = hand("left");
     const right = hand("right");
     return {
       left: left && armKey({ side: "left", body: frame.body }, left, armLength),
       right: right && armKey({ side: "right", body: frame.body }, right, armLength),
       together: left && right && readTogether(frame.body, left, right, interlock),
+      face: this.face,
     };
   }
 }

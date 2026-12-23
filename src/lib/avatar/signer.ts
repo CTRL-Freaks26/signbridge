@@ -11,8 +11,14 @@
  * bones are set, so there is only one set of formulas.
  */
 import * as THREE from "three";
-import type { VRM, VRMHumanBoneName } from "@pixiv/three-vrm";
+import {
+  VRMExpression,
+  VRMExpressionMorphTargetBind,
+  type VRM,
+  type VRMHumanBoneName,
+} from "@pixiv/three-vrm";
 import { RELAXED, type Finger, type HandPose, type PoseSet, type Vec3 } from "./aslPoses";
+import { CALM_FACE, mixFaces, type FaceKey } from "./face";
 import type { Span } from "./sentence";
 import type { ArmKey, LivePose, Motion, Side, Together } from "./signMotion";
 
@@ -427,11 +433,96 @@ function steady(fitted: State[], recorded: State[]): void {
 
 /** A recorded sign fitted to this avatar. */
 type Fitted = { left: State[] | null; right: State[] | null };
-type Recording = Fitted & { times: number[]; rate: number; from: number; to: number };
+type Recording = Fitted & { times: number[]; rate: number; from: number; to: number; face: FaceKey[] | null };
+
+/**
+ * Shapes the standard VRM expressions cannot make on their own, such as eyebrows without the rest
+ * of the face. Characters made with VRoid Studio have them under these names; on other characters
+ * the nearest standard expression is used.
+ */
+const FACE_SHAPES: Record<Exclude<keyof FaceKey, "head">, { shape: string; standard: string; strength?: number }> = {
+  // Stronger than the character was drawn for: this must be readable from a distance.
+  browUp: { shape: "Fcl_BRW_Surprised", standard: "surprised", strength: 1.6 },
+  browDown: { shape: "Fcl_BRW_Angry", standard: "angry", strength: 1.3 },
+  browWorried: { shape: "Fcl_BRW_Sorrow", standard: "sad" },
+  eyesClosed: { shape: "", standard: "blink" },
+  eyesWide: { shape: "Fcl_EYE_Spread", standard: "surprised" },
+  open: { shape: "", standard: "aa" },
+  round: { shape: "", standard: "oh" },
+  narrow: { shape: "", standard: "ou" },
+  wide: { shape: "", standard: "ih" },
+  smile: { shape: "Fcl_MTH_Fun", standard: "relaxed" },
+  frown: { shape: "Fcl_MTH_Down", standard: "sad" },
+};
+/** Shapes in one group move the same skin, so together they may not exceed 1. */
+const FACE_GROUPS: Exclude<keyof FaceKey, "head">[][] = [
+  ["browUp", "browDown", "browWorried"],
+  ["eyesClosed", "eyesWide"],
+  ["open", "round", "narrow", "wide", "smile", "frown"],
+];
+
+/** The avatar's face and head. */
+class Face {
+  private current = CALM_FACE;
+  private readonly names = {} as Record<Exclude<keyof FaceKey, "head">, string>;
+
+  constructor(private readonly vrm: VRM) {
+    for (const [key, { shape, standard, strength = 1 }] of Object.entries(FACE_SHAPES)) {
+      this.names[key as keyof typeof FACE_SHAPES] = (shape && this.addShape(shape, strength)) || standard;
+    }
+  }
+
+  /** Make one of the character's own face shapes available by name. */
+  private addShape(shape: string, weight: number): string | null {
+    const expression = new VRMExpression(shape);
+    let found = false;
+    this.vrm.scene.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      const entry = Object.entries(mesh.morphTargetDictionary ?? {}).find(([n]) => n.endsWith(shape));
+      if (!entry) return;
+      found = true;
+      expression.addBind(
+        new VRMExpressionMorphTargetBind({ primitives: [mesh], index: entry[1], weight }),
+      );
+    });
+    if (!found || !this.vrm.expressionManager) return null;
+    this.vrm.expressionManager.registerExpression(expression);
+    return shape;
+  }
+
+  /** Follow `goal`. `blink` closes the eyes when the goal says nothing about them. */
+  update(goal: FaceKey | null, blink: number, dt: number): void {
+    // Quick with a recorded face, or blinks would get lost; gentle back to calm.
+    this.current = mixFaces(this.current, goal ?? CALM_FACE, 1 - Math.exp(-dt * (goal ? 25 : 6)));
+    const face = { ...this.current };
+    if (!goal) face.eyesClosed = Math.max(face.eyesClosed, blink);
+    const total = new Map<string, number>();
+    for (const group of FACE_GROUPS) {
+      const sum = group.reduce((n, key) => n + face[key], 0);
+      for (const key of group) {
+        const name = this.names[key];
+        total.set(name, (total.get(name) ?? 0) + face[key] / Math.max(sum, 1));
+      }
+    }
+    for (const [name, weight] of total) this.vrm.expressionManager?.setValue(name, Math.min(weight, 1));
+
+    // The neck takes part of the turn, as in people.
+    const limit = (degrees: number, most: number) => THREE.MathUtils.clamp(degrees, -most, most) * RAD;
+    const [nod, turn, tilt] = face.head;
+    for (const [bone, share] of [["neck", 0.4], ["head", 0.6]] as const) {
+      this.vrm.humanoid
+        .getNormalizedBoneNode(bone)
+        ?.rotation.set(limit(nod, 40) * share, limit(turn, 60) * share, limit(tilt, 35) * share, "YXZ");
+    }
+  }
+}
 
 export class Signer {
   private readonly left: Arm;
   private readonly right: Arm;
+  private readonly face: Face;
+  /** What the face should show now; null = calm. */
+  private faceGoal: FaceKey | null = null;
   private pose: HandPose | null = null;
   private recording: Recording | null = null;
   private readonly fitted = new WeakMap<Motion, Fitted>();
@@ -455,6 +546,7 @@ export class Signer {
     vrm.scene.updateMatrixWorld(true);
     this.left = new Arm(vrm, "left");
     this.right = new Arm(vrm, "right");
+    this.face = new Face(vrm);
   }
 
   /** Sign one character over `seconds`. Unknown characters (spaces) relax the hand in place. */
@@ -519,7 +611,9 @@ export class Signer {
         arm.flow(step.multiplyScalar(rate / (times[first + 1] - times[first])));
       }
     }
-    this.recording = { times, rate, from, to, left, right };
+    this.recording = { times, rate, from, to, left, right, face: motion.face };
+    // The face moves on during the travel, or it would go blank between two signs.
+    this.faceGoal = motion.face?.[first] ?? null;
   }
 
   /** Copy someone in real time. `read` returns their latest position; it is asked every frame. */
@@ -559,6 +653,7 @@ export class Signer {
       }
       this.chase(left, this.goals.left, dt);
       this.chase(right, this.goals.right, dt);
+      this.faceGoal = pose.face;
     } else if (this.recording && after > 0) {
       const { from, to, rate } = this.recording;
       this.sample(this.recording, Math.min(from + after * rate, to));
@@ -575,7 +670,7 @@ export class Signer {
       arm.measure(dt);
       arm.apply();
     }
-    this.idle();
+    this.idle(dt);
     this.vrm.update(dt);
   }
 
@@ -592,17 +687,19 @@ export class Signer {
     this.right.aim(right, blend);
     this.recording = null;
     this.live = null;
+    this.faceGoal = null;
     this.blend = blend;
     this.hold = hold;
     this.elapsed = 0;
   }
 
   /** Position between the two recorded frames around `time`; holds the last frame at the end. */
-  private sample({ times, left, right }: Recording, time: number): void {
+  private sample({ times, left, right, face }: Recording, time: number): void {
     const last = times.length - 1;
     const found = times.findIndex((t) => t > time);
     const b = found < 0 ? last : Math.max(found, 1);
     const k = THREE.MathUtils.clamp((time - times[b - 1]) / (times[b] - times[b - 1]), 0, 1);
+    if (face) this.faceGoal = mixFaces(face[b - 1], face[b], k);
     if (left) mix(this.left.current, left[b - 1], left[b], k);
     else this.left.approach(this.elapsed);
     if (right) mix(this.right.current, right[b - 1], right[b], k);
@@ -625,14 +722,12 @@ export class Signer {
   }
 
   /** Breathing and blinking: without them a still avatar looks frozen. */
-  private idle(): void {
+  private idle(dt: number): void {
     const chest = this.vrm.humanoid.getNormalizedBoneNode("chest");
     if (chest) chest.rotation.x = Math.sin(this.time * 1.6) * 0.008;
     const sinceBlink = this.time - this.nextBlink;
-    this.vrm.expressionManager?.setValue(
-      "blink",
-      sinceBlink < 0 ? 0 : Math.max(0, 1 - Math.abs(sinceBlink - 0.08) / 0.08),
-    );
+    const blink = sinceBlink < 0 ? 0 : Math.max(0, 1 - Math.abs(sinceBlink - 0.08) / 0.08);
+    this.face.update(this.faceGoal, blink, dt);
     if (sinceBlink > 0.2) this.nextBlink = this.time + 2 + Math.random() * 3;
   }
 }

@@ -2,17 +2,22 @@
  * Runs one MediaPipe model on its own thread, so tracking never freezes the page or avatar.
  * Always on the CPU: speed is then predictable, and the graphics card is left to the avatar.
  */
-import { FilesetResolver, HandLandmarker, PoseLandmarker } from "@mediapipe/tasks-vision";
+import { FaceLandmarker, FilesetResolver, HandLandmarker, PoseLandmarker } from "@mediapipe/tasks-vision";
 
 export type Point = { x: number; y: number; z: number };
-export type TrackerSetup = { model: "hands" | "body"; modelUrl: string; wasmUrl: string };
+export type TrackerSetup = { model: "hands" | "body" | "face"; modelUrl: string; wasmUrl: string };
 export type TrackerRequest = { picture: ImageBitmap; time: number };
 /** One entry per hand or person: positions in the picture (0..1) and in space (metres). */
-export type TrackerResult = { landmarks: Point[][]; worldLandmarks: Point[][] };
+export type TrackerResult = {
+  landmarks: Point[][];
+  worldLandmarks: Point[][];
+  /** Only from the face model: expression scores by name, and the head's 4x4 matrix. */
+  face?: { scores: Map<string, number>; matrix: number[] };
+};
 export type TrackerReply = { ok: true; result: TrackerResult | null } | { ok: false; error: string };
 
 const reply = (message: TrackerReply) => self.postMessage(message);
-let tracker: HandLandmarker | PoseLandmarker | null = null;
+let tracker: HandLandmarker | PoseLandmarker | FaceLandmarker | null = null;
 
 async function setUp({ model, modelUrl, wasmUrl }: TrackerSetup): Promise<void> {
   // `true`: module workers cannot use the classic script loader.
@@ -24,6 +29,13 @@ async function setUp({ model, modelUrl, wasmUrl }: TrackerSetup): Promise<void> 
   tracker =
     model === "body"
       ? await PoseLandmarker.createFromOptions(files, shared)
+      : model === "face"
+      ? await FaceLandmarker.createFromOptions(files, {
+          ...shared,
+          numFaces: 1,
+          outputFaceBlendshapes: true,
+          outputFacialTransformationMatrixes: true,
+        })
       : await HandLandmarker.createFromOptions(files, {
           ...shared,
           numHands: 2,
@@ -43,6 +55,16 @@ self.onmessage = async ({ data }: MessageEvent<TrackerSetup | TrackerRequest>) =
       return;
     }
     if (!tracker) throw new Error("The tracker is not ready.");
+    if (tracker instanceof FaceLandmarker) {
+      const found = tracker.detectForVideo(data.picture, data.time);
+      data.picture.close();
+      const scores = found.faceBlendshapes[0]?.categories;
+      const matrix = found.facialTransformationMatrixes[0]?.data;
+      const face = scores &&
+        matrix && { scores: new Map(scores.map((c) => [c.categoryName, c.score])), matrix: [...matrix] };
+      reply({ ok: true, result: { landmarks: found.faceLandmarks, worldLandmarks: [], face } });
+      return;
+    }
     const { landmarks, worldLandmarks } = tracker.detectForVideo(data.picture, data.time);
     data.picture.close();
     reply({ ok: true, result: { landmarks, worldLandmarks } });

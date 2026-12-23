@@ -4,6 +4,7 @@
  */
 import { WASM_URL } from "../handLandmarker";
 import type { Vec3 } from "./aslPoses";
+import { readFace } from "./face";
 import type { ClipFrame } from "./signClip";
 import type {
   Point,
@@ -43,20 +44,30 @@ class Tracker {
 export class FrameReader {
   private readonly hands = new Tracker();
   private readonly body = new Tracker();
+  /** Null when it could not start: signs without a face are better than no signs. */
+  private face: Tracker | null = new Tracker();
   /** Trackers need times that only go up, also from one video to the next. */
   private clock = 0;
   private queue: Promise<unknown> = Promise.resolve();
 
   async load(): Promise<this> {
     const url = (file: string) => new URL(import.meta.env.BASE_URL + file, location.origin).href;
+    const face = this.face!.ask({ model: "face", modelUrl: url("face_landmarker.task"), wasmUrl: WASM_URL })
+      .catch((err) => {
+        console.warn("SignBridge: facial expressions are not available.", err);
+        this.face?.close();
+        this.face = null;
+      });
     try {
       await Promise.all([
         this.hands.ask({ model: "hands", modelUrl: url("hand_landmarker.task"), wasmUrl: WASM_URL }),
         this.body.ask({ model: "body", modelUrl: url("pose_landmarker.task"), wasmUrl: WASM_URL }),
+        face,
       ]);
     } catch (err) {
       this.hands.close();
       this.body.close();
+      this.face?.close();
       throw err;
     }
     return this;
@@ -64,22 +75,28 @@ export class FrameReader {
 
   /**
    * Read the picture `video` shows now. `step` is the seconds since the previous picture.
-   * Returns null when no person is seen. Calls wait for each other, never overlap.
+   * Returns null when no person is seen. `withFace` false saves time; `face` is then undefined. Calls wait for each other, never overlap.
    */
-  read(video: HTMLVideoElement, step: number): Promise<ClipFrame | null> {
-    const result = this.queue.then(() => this.readNow(video, step));
+  read(video: HTMLVideoElement, step: number, withFace = true): Promise<ClipFrame | null> {
+    const result = this.queue.then(() => this.readNow(video, step, withFace));
     this.queue = result.catch(() => {});
     return result;
   }
 
-  private async readNow(video: HTMLVideoElement, step: number): Promise<ClipFrame | null> {
+  private async readNow(video: HTMLVideoElement, step: number, withFace: boolean): Promise<ClipFrame | null> {
     this.clock += Math.max(1, Math.round(step * 1000));
     const aspect = video.videoWidth / video.videoHeight;
     // Each worker takes ownership of its copy of the picture.
-    const [a, b] = await Promise.all([createImageBitmap(video), createImageBitmap(video)]);
-    const [hands, body] = await Promise.all([
+    const faceTracker = withFace ? this.face : null;
+    const [a, b, c] = await Promise.all([
+      createImageBitmap(video),
+      createImageBitmap(video),
+      faceTracker && createImageBitmap(video),
+    ]);
+    const [hands, body, face] = await Promise.all([
       this.hands.ask({ picture: a, time: this.clock }, [a]),
       this.body.ask({ picture: b, time: this.clock }, [b]),
+      faceTracker && c ? faceTracker.ask({ picture: c, time: this.clock }, [c]).catch(() => null) : null,
     ]);
     const world = body?.worldLandmarks[0];
     const picture = body?.landmarks[0];
@@ -91,6 +108,11 @@ export class FrameReader {
       right: null,
     };
     assignHands(frame, picture, hands, aspect);
+    if (withFace) {
+      frame.face = face?.face
+        ? readFace(face.face.scores, face.face.matrix, face.landmarks[0], hands.landmarks)
+        : null;
+    }
     return frame;
   }
 }

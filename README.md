@@ -107,8 +107,12 @@ to ship one with the app, download it and add it to `src/signs/` (see `src/signs
 While you practise, the avatar copies you live like a mirror, and badges show whether the camera
 sees your shoulders and each hand. The recording itself is read more carefully:
 tracking runs after filming, frame by frame, so a slow laptop gives the same quality and only takes
-longer. The video never leaves the browser and is not saved. Facial expression, which carries
-grammar in both languages, is not captured yet, and word order stays English.
+longer. The video never leaves the browser and is not saved. Word order stays English.
+
+Facial expression and head movement are recorded too, because they are grammar in sign languages:
+eyebrows, eyelids, mouth, and turning, nodding or tilting the head, all measured from the signer's
+own neutral face. Parts covered by a hand are ignored. Signs recorded before this still work, with
+a calm face. Not captured: gaze, tongue, cheeks and shoulder movement.
 
 In a sentence, recorded signs flow into each other: the raising and lowering of the hands between
 two signs is left out, and the avatar carries its speed from one sign into the next
