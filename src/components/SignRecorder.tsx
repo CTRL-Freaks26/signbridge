@@ -381,6 +381,7 @@ export default function SignRecorder() {
               step={replay}
               rate={1}
               paused={phase.name === "tracking"}
+              mirror // like the camera preview, live and in review, so sides never swap
             />
           </Suspense>
           {phase.name !== "tracking" && (
@@ -416,6 +417,10 @@ export default function SignRecorder() {
           {phase.name === "review" ? (
             <>
               <p>Would a signer understand this?</p>
+              <p className="muted">
+                Shown like a mirror, so it matches your camera. In SignBridge the avatar faces the
+                viewer, as a real signer would.
+              </p>
               <div className="row">
                 <button type="button" onClick={() => setReplay((n) => n + 1)}>Play again</button>
                 <button type="button" onClick={() => keep(phase.clip)}>Keep</button>

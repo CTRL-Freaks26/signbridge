@@ -25,6 +25,8 @@ type SignAvatarProps = {
   onSettled?: () => void;
   /** Stop drawing, to leave the processor to something more urgent. */
   paused?: boolean;
+  /** Show the picture flipped, like a mirror. Only the view changes, never the sign. */
+  mirror?: boolean;
 };
 
 /** Frame rate while the avatar only breathes. Saves CPU for the hand tracking. */
@@ -36,7 +38,7 @@ const WIDE = { angle: 25, x: 0, y: -0.17 }; // both arms, down to the waist
 
 
 /** 3D character that fingerspells and performs recorded signs. Decorative for screen readers: the text is shown beside it. */
-export default function SignAvatar({ item, step, rate, onSettled, paused = false }: SignAvatarProps) {
+export default function SignAvatar({ item, step, rate, onSettled, paused = false, mirror = false }: SignAvatarProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const signerRef = useRef<Signer | null>(null);
   // Signs use both arms. Keep the last framing at rest, so the view does not wander.
@@ -186,7 +188,7 @@ export default function SignAvatar({ item, step, rate, onSettled, paused = false
   const caption = item?.kind === "sign" ? item.label : char?.trim();
 
   return (
-    <div className={`avatar${live ? " is-mirror" : ""}`} ref={hostRef}>
+    <div className={`avatar${mirror ? " is-mirror" : ""}`} ref={hostRef}>
       {status === "loading" && <p role="status">Loading the signer…</p>}
       {status === "failed" && (
         <p role="status">The 3D signer cannot run on this device. Use the letters below.</p>
