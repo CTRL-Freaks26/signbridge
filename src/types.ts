@@ -7,5 +7,10 @@ export type Landmark = { x: number; y: number; z: number };
 export type Sample = { label: string; features: number[] };
 
 /** A classifier result. `confidence` is in 0..1. */
-export type Prediction = { label: string; confidence: number };
+export type Prediction = {
+  label: string;
+  confidence: number;
+  /** How far the most similar example is. */
+  distance: number;
+};
 

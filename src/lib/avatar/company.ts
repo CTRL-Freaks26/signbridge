@@ -132,6 +132,30 @@ export class Company {
     this.begin(next);
   }
 
+  /** She is in the middle of a gesture. */
+  get reacting(): boolean {
+    return this.gesture !== null;
+  }
+
+  /** She is looking at something, or turning back from it. */
+  get looking(): boolean {
+    return this.time < this.goal.until + 1;
+  }
+
+  /** How far her head turns towards the pointer while she does something else: [nod, turn]. */
+  glance(dt: number): [number, number] {
+    this.time += dt;
+    this.turnHead(dt);
+    return [this.nod, this.turn];
+  }
+
+  private turnHead(dt: number): void {
+    const watching = this.time < this.goal.until && !this.still && !this.listening;
+    const ease = 1 - Math.exp(-dt * 5);
+    this.turn += ((watching ? this.goal.x * 18 : 0) - this.turn) * ease;
+    this.nod += ((watching ? -this.goal.y * 14 : 0) - this.nod) * ease;
+  }
+
   /** Back from signing: wait a moment before doing anything else. */
   settle(): void {
     this.gesture = null;
@@ -156,10 +180,7 @@ export class Company {
 
     const t = time - this.began;
     const look = this.gesture?.look(t / this.gesture.seconds, t) ?? {};
-    const watching = time < this.goal.until && !this.still && !this.listening;
-    const ease = 1 - Math.exp(-dt * 5);
-    this.turn += ((watching ? this.goal.x * 18 : 0) - this.turn) * ease;
-    this.nod += ((watching ? -this.goal.y * 14 : 0) - this.nod) * ease;
+    this.turnHead(dt);
 
     const waiting: Partial<FaceKey> = this.listening
       ? // A nod every few seconds: "go on".

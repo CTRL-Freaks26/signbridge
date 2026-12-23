@@ -130,6 +130,10 @@ export default function TeachSigns({ recognizer, firstLabel = "" }: TeachSignsPr
         >
           Forget all
         </button>
+        {/* On a large screen this is next to the letters. */}
+        <button type="button" className="btn is-quiet only-phone" onClick={() => recognizer.chooseAsl(!recognizer.asl)}>
+          {recognizer.asl ? "Turn off ASL letters" : "Turn on ASL letters"}
+        </button>
         <ResetDemo className="btn is-quiet only-phone" />
         <input ref={fileInputRef} type="file" accept="application/json,.json" onChange={importFile} hidden />
       </div>

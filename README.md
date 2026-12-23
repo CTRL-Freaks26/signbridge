@@ -14,6 +14,7 @@ License: MIT.
 ## Features
 
 - **Sign → Text/Speech.** The camera recognises signs you have trained. **Fix spelling** asks Gemma to fix spacing and spelling. **Speak** reads the sentence aloud with the browser's text-to-speech, and the full-screen button shows it large, also turned around for someone sitting opposite.
+- **ASL letters from the start.** Sign to text reads A to Z without teaching (`src/lib/aslReader.ts`, which names the data it learned from). On photos from sources it had never seen, about 9 of 10 letters it typed were right; when unsure it waits. Signs you teach come first, and the letters can be turned off.
 - **The signer copies you.** While you sign or teach, the avatar repeats your movement like a mirror, so you see what the camera sees. On large screens you, the signer and the text stand side by side, and she waits there until the camera is on; on phones press **Show signer copying me** (a large first download).
 - **Speech → Sign.** Type text or dictate it; a 3D avatar performs recorded ASL or USL signs, and fingerspells every other word (see below).
 - **Learn.** The signer shows a sign, you copy it, and the camera says which finger to change until you have it. **Test me** asks the same signs from memory. It teaches every recorded USL or ASL word, and the ASL letters. For J and Z it follows the fingertip that draws them (`src/lib/moveCheck.ts`). Words cannot be checked yet: you compare for yourself.

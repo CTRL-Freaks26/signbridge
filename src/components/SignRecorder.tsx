@@ -338,6 +338,9 @@ export default function SignRecorder() {
               step={replay}
               rate={1}
               paused={phase.name === "tracking"}
+              // Not while filming, when she must not distract.
+              lively={phase.name === "ready" || phase.name === "review"}
+              touchable={phase.name === "ready" || phase.name === "review"}
               mirror // like the camera preview, live and in review, so sides never swap
             />
           </Suspense>

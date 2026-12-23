@@ -38,6 +38,8 @@ const useLargeScreen = () =>
 /** Hand shapes that are held still, which is what the camera reads best. */
 const FIRST_SIGNS = ["A", "B", "C", "L", "Y", "I love you"];
 
+const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+
 /** `onScreen`: false while the other direction shows. Nothing needs tracking then. */
 export default function SignToText({ onScreen }: { onScreen: boolean }) {
   const [teaching, setTeaching] = useState(false);
@@ -121,6 +123,21 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
 
   const signs = Object.keys(recognizer.samplesPerLabel).sort((a, b) => a.localeCompare(b));
   const taught = signs.length;
+  const { asl } = recognizer;
+  const knows = taught > 0 || asl;
+  const sign = (name: string, own: boolean) => (
+    <li key={name}>
+      {/* Lights up while the camera sees it. Pressing it teaches it (again). */}
+      <button
+        type="button"
+        className={currentPrediction?.label === name ? "is-seen" : undefined}
+        aria-label={own ? `Teach ${name} again` : `Teach your own ${name}`}
+        onClick={() => teach(name)}
+      >
+        <strong>{name}</strong>
+      </button>
+    </li>
+  );
   const sentence = fixed || transcript;
   const empty = !sentence.trim();
   const cameraOn = status === "loading" || running;
@@ -140,7 +157,7 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
             Camera off
           </button>
         )}
-        {(taught > 0 || teaching) && (
+        {(knows || teaching) && (
           <button
             type="button"
             className="btn is-quiet"
@@ -178,7 +195,7 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
             )}
           </div>
         )}
-        {running && recordingPhase === "idle" && taught > 0 && (
+        {running && recordingPhase === "idle" && knows && (
           <div className="readout">
             <div className={`readout-ring${currentPrediction ? "" : " is-idle"}`} ref={ringRef}>
               <span>{currentPrediction ? currentPrediction.label : <Hand value={0} size={30} />}</span>
@@ -197,7 +214,7 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
       {showSigner && (
         <section className="signer-tile" aria-label={copying ? "The signer, copying you" : "The signer"}>
           <Suspense fallback={<div className="avatar"><Loader label="Downloading the signer" value={0} /></div>}>
-            <SignAvatar item={copying && mirror.seen ? mirror.item : null} step={0} rate={1} mirror lively={wide} />
+            <SignAvatar item={copying && mirror.seen ? mirror.item : null} step={0} rate={1} mirror lively touchable />
           </Suspense>
           {!copying ? null : !mirror.seen ? (
             <p className="signer-note number" role="status">
@@ -223,12 +240,15 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
         <TeachSigns key={toTeach} recognizer={recognizer} firstLabel={toTeach} />
       ) : (
         <div className="controls">
-          {taught === 0 && empty ? (
+          {!knows && empty ? (
             <div className="prompt">
               <p className="sentence">No signs taught yet</p>
               <p>SignBridge reads only the signs you have shown it. Teaching one takes about 3 seconds.</p>
               <button type="button" className="btn" onClick={() => teach()}>
                 Teach a sign
+              </button>
+              <button type="button" className="btn is-quiet" onClick={() => recognizer.chooseAsl(true)}>
+                Read ASL letters
               </button>
               <div className="sign-list">
                 <h3>Easy ones to start with</h3>
@@ -248,7 +268,7 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
               <div className="sentence-box" aria-busy={fixing}>
                 {fixing && <Bar label="Fixing the spelling" />}
                 <p className={`sentence${empty ? " is-empty" : ""}`} aria-live="polite">
-                  {empty ? "Hold a sign still and it appears here" : sentence}
+                  {empty ? (asl ? "Sign an ASL letter and it appears here" : "Hold a sign still and it appears here") : sentence}
                 </p>
               </div>
               <div className="row is-tight">
@@ -294,24 +314,21 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
               </div>
               {taught > 0 && (
                 <div className="sign-list">
-                  <h3>Signs it knows</h3>
-                  <ul className="taught">
-                    {signs.map((name) => (
-                      <li key={name}>
-                        {/* Lights up while the camera sees it. Pressing it teaches it again. */}
-                        <button
-                          type="button"
-                          className={currentPrediction?.label === name ? "is-seen" : undefined}
-                          aria-label={`Teach ${name} again`}
-                          onClick={() => teach(name)}
-                        >
-                          <strong>{name}</strong>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                  <h3>Signs you taught</h3>
+                  <ul className="taught">{signs.map((name) => sign(name, true))}</ul>
                 </div>
               )}
+              <div className="sign-list">
+                <div className="sign-list-head">
+                  <h3>ASL letters</h3>
+                  <button type="button" className="btn is-quiet" onClick={() => recognizer.chooseAsl(!asl)}>
+                    {asl ? "Turn off" : "Turn on"}
+                  </button>
+                </div>
+                {asl && (
+                  <ul className="taught">{LETTERS.filter((l) => !signs.includes(l)).map((l) => sign(l, false))}</ul>
+                )}
+              </div>
             </>
           )}
         </div>

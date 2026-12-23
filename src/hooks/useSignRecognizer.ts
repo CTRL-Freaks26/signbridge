@@ -3,7 +3,9 @@ import type { RefObject } from "react";
 import type { Landmark, Prediction, Sample } from "../types";
 import { createHandLandmarker } from "../lib/handLandmarker";
 import { FEATURE_LENGTH, normalizeHands } from "../lib/normalize";
+import { ASL_CONFIDENCE, loadAslReader, spellingHand, type AslReader } from "../lib/aslReader";
 import { predict } from "../lib/knn";
+import { MoveFollower } from "../lib/moveCheck";
 
 // ---------------------------------------------------------------------------
 // Tuning constants. They are all in one place because you WILL want to tweak them.
@@ -34,10 +36,28 @@ const GET_READY_MS = 1500;
 /** Give up if the hand was not visible long enough to collect all samples. */
 const RECORDING_TIMEOUT_MS = 6000;
 
+/** A taught sign this near is surely meant, even if it also looks like an ASL letter. */
+const SURELY_TAUGHT = 0.7;
+/** Drawing J starts as an I, and Z as a pointing finger, which may be typed before the line is done. */
+const TYPED_ON_THE_WAY: Record<string, string> = { J: "I", Z: "DXGLU" };
+const ON_THE_WAY_MS = 4000;
+/** After a drawn letter the hand is still in a half-turned shape; do not read that as a letter. */
+const AFTER_DRAWING_MS = 1000;
+
 // v2: features grew from 63 (one hand) to 129 (two hands). Old v1 samples are incompatible.
 export const SAMPLES_KEY = "signbridge.samples.v2";
 /** The text so far survives a visit to the recorder, which needs the camera for itself. */
 const TRANSCRIPT_KEY = "signbridge.transcript";
+
+/** Whether the ASL letters are read without being taught. On until someone turns it off. */
+const ASL_KEY = "signbridge.asl";
+function aslChoice(): boolean {
+  try {
+    return localStorage.getItem(ASL_KEY) !== "off";
+  } catch {
+    return true; // storage can be blocked
+  }
+}
 
 /** "off" until someone turns the camera on; "starting" waits for the camera and permission. */
 export type RecognizerStatus = "off" | "starting" | "loading" | "ready" | "no-camera" | "failed";
@@ -137,6 +157,32 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
   const samplesRef = useRef<Sample[]>([]);
   const recordingRef = useRef<ActiveRecording | null>(null);
 
+  // ---- ASL letters, known from the start ----
+  const [asl, setAsl] = useState(aslChoice);
+  const aslRef = useRef<AslReader | null>(null);
+  const running = status === "ready";
+  useEffect(() => {
+    if (!asl || !running) return;
+    let left = false;
+    loadAslReader()
+      .then((reader) => {
+        if (!left) aslRef.current = reader;
+      })
+      .catch((err) => console.warn("SignBridge: the ASL letters could not be loaded.", err));
+    return () => {
+      left = true;
+      aslRef.current = null;
+    };
+  }, [asl, running]);
+  const chooseAsl = useCallback((on: boolean) => {
+    setAsl(on);
+    try {
+      localStorage.setItem(ASL_KEY, on ? "on" : "off");
+    } catch {
+      /* storage can be blocked; the choice then lasts until the page closes */
+    }
+  }, []);
+
   /** Replace the dataset, keep derived state + localStorage in sync. */
   const setSamples = useCallback((samples: Sample[]) => {
     samplesRef.current = samples;
@@ -206,6 +252,10 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
     let changeCandidate: { label: string; frames: number } | null = null;
     let handMissingFrames = 0;
     let shownPrediction: Prediction | null = null; // what the UI currently displays
+    let lastTyped = { label: "", at: 0 };
+    let drawnAt = -Infinity;
+    const newFollowers = () => ["J", "Z"].map((letter) => ({ letter, follower: new MoveFollower(letter) }));
+    let followers = newFollowers();
 
     /** Only touch React state when the visible value really changed (avoids 30 renders/s). */
     const showPrediction = (p: Prediction | null) => {
@@ -224,7 +274,14 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       // Single characters ("A", "L") are glued together to spell words.
       // Whole-word labels ("HELLO") get a trailing space so words do not run together.
       const text = label.length === 1 ? label : `${label} `;
-      setTranscript((t) => t + text);
+      const now = performance.now();
+      const replace =
+        lastTyped.label !== "" &&
+        now - lastTyped.at < ON_THE_WAY_MS &&
+        (TYPED_ON_THE_WAY[label] ?? "").includes(lastTyped.label);
+      const old = lastTyped.label;
+      setTranscript((t) => (replace && t.endsWith(old) ? t.slice(0, -old.length) : t) + text);
+      lastTyped = { label, at: now };
       // The signer looks at the other person, not at the screen: let them feel it.
       navigator.vibrate?.(30);
     };
@@ -250,8 +307,19 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       }
     };
 
+    /** A letter just finished in the air, if there is one. */
+    const drawnLetter = (hand: Landmark[] | null, aspect: number, now: number): string | null => {
+      for (const { letter, follower } of followers) {
+        if (follower.next(hand ?? undefined, aspect, now / 1000).ok) {
+          followers = newFollowers();
+          return letter;
+        }
+      }
+      return null;
+    };
+
     /** Recognition + stability filter. Called once per new video frame. */
-    const handleRecognition = (features: number[] | null) => {
+    const handleRecognition = (features: number[] | null, hands: Landmark[][], aspect: number, now: number) => {
       // ---- No hand in view ----
       if (!features) {
         candidate = null;
@@ -266,13 +334,36 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       }
       handMissingFrames = 0;
 
-      const prediction = predict(samplesRef.current, features);
+      const own = predict(samplesRef.current, features);
+      const sure = (p: Prediction | null) => p !== null && p.confidence > MIN_CONFIDENCE;
+      let prediction = own;
+      let needed = MIN_CONFIDENCE;
+      const readAsl = aslRef.current;
+      // What someone taught comes first; the ASL letters fill in the rest.
+      if (readAsl && !(sure(own) && own!.distance < SURELY_TAUGHT)) {
+        const hand = spellingHand(hands, aspect);
+        const drawn = drawnLetter(hand, aspect, now);
+        if (drawn) {
+          showPrediction({ label: drawn, confidence: 1, distance: 0 });
+          holdRef.current = 1;
+          if (typingRef.current) commit(drawn);
+          candidate = null;
+          lastCommitted = drawn;
+          drawnAt = now;
+        }
+        if (now - drawnAt < AFTER_DRAWING_MS) return;
+        const letter = hand && readAsl(hand, aspect);
+        if (letter && (letter.confidence > ASL_CONFIDENCE || !own)) {
+          prediction = letter;
+          needed = ASL_CONFIDENCE;
+        }
+      }
       showPrediction(prediction);
 
       // ---- Low confidence or unknown sign: the streak is broken ----
       // We deliberately do NOT clear `lastCommitted` here. The hand is still in view,
       // so a wobble to "unsure" and back to the same sign must not type it twice.
-      if (!prediction || prediction.confidence <= MIN_CONFIDENCE) {
+      if (!prediction || prediction.confidence <= needed) {
         candidate = null;
         holdRef.current = 0;
         return;
@@ -357,7 +448,7 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
         holdRef.current = 0;
         handleRecording(rec, features, now);
       } else {
-        handleRecognition(features);
+        handleRecognition(features, landmarksRef.current, video.videoWidth / video.videoHeight, now);
       }
     };
 
@@ -480,6 +571,9 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
   );
 
   return {
+    /** The ASL letters are read without being taught. */
+    asl,
+    chooseAsl,
     videoRef,
     status,
     progress,

@@ -496,7 +496,7 @@ class Face {
   }
 
   /** Follow `goal`. `blink` closes the eyes when the goal says nothing about them. */
-  update(goal: FaceKey | null, blink: number, dt: number): void {
+  update(goal: FaceKey | null, blink: number, dt: number, extraNod = 0, extraTurn = 0): void {
     // Quick with a recorded face, or blinks would get lost; gentle back to calm.
     this.current = mixFaces(this.current, goal ?? CALM_FACE, 1 - Math.exp(-dt * (goal ? 35 : 6)));
     const face = { ...this.current };
@@ -513,7 +513,9 @@ class Face {
 
     // The neck takes part of the turn, as in people.
     const limit = (degrees: number, most: number) => THREE.MathUtils.clamp(degrees, -most, most) * RAD;
-    const [nod, turn, tilt] = face.head;
+    const nod = face.head[0] + extraNod;
+    const turn = face.head[1] + extraTurn;
+    const tilt = face.head[2];
     for (const [bone, share] of [["neck", 0.4], ["head", 0.6]] as const) {
       this.vrm.humanoid
         .getNormalizedBoneNode(bone)
@@ -528,6 +530,8 @@ export class Signer {
   private readonly face: Face;
   /** What the face should show now; null = calm. */
   private faceGoal: FaceKey | null = null;
+  /** Extra turn of the head in degrees, [nod, turn], while she holds a letter. */
+  glance: [number, number] = [0, 0];
   private pose: HandPose | null = null;
   private recording: Recording | null = null;
   private readonly fitted = new WeakMap<Motion, Fitted>();
@@ -753,7 +757,9 @@ export class Signer {
     }
     const sinceBlink = this.time - this.nextBlink;
     const blink = sinceBlink < 0 ? 0 : Math.max(0, 1 - Math.abs(sinceBlink - 0.08) / 0.08);
-    this.face.update(this.faceGoal, blink, dt);
+    // Copying and recorded signs own the head; only a held letter leaves it free.
+    const [nod, turn] = this.pose && !this.live && !this.recording ? this.glance : [0, 0];
+    this.face.update(this.faceGoal, blink, dt, nod, turn);
     if (sinceBlink > 0.2) this.nextBlink = this.time + 2 + Math.random() * 3;
   }
 }

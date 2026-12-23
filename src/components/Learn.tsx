@@ -273,7 +273,7 @@ export default function Learn() {
         </div>
         {/* Shown as a mirror, like the camera beside it, so both pictures can match. */}
         <section className="signer-tile" aria-label="The signer">
-          <SignAvatar item={item} step={step} rate={rate} mirror lively near onDone={showAgain} />
+          <SignAvatar item={item} step={step} rate={rate} mirror lively near touchable onDone={showAgain} />
         </section>
       </div>
 

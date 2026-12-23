@@ -65,5 +65,5 @@ export function predict(
   }
 
   // Confidence = winner's share of the total weighted vote (0..1).
-  return { label: bestLabel, confidence: bestWeight / total };
+  return { label: bestLabel, confidence: bestWeight / total, distance: neighbours[0].distance };
 }

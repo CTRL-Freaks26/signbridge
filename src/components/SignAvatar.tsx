@@ -40,6 +40,8 @@ type SignAvatarProps = {
   listening?: boolean;
   /** Show spelled letters from nearer, for someone who copies the hand. */
   near?: boolean;
+  /** Reacts to a touch even while she shows something, and carries on afterwards. */
+  touchable?: boolean;
 };
 
 /** Frame rate while the avatar only breathes. Saves CPU for the hand tracking. */
@@ -61,7 +63,12 @@ const motionOf = (clip: SignClip): Motion => {
   return motion;
 };
 
-export default function SignAvatar({ item, step, rate, onSettled, onDone, upcoming = null, paused = false, mirror = false, lively = false, listening = false, near = false }: SignAvatarProps) {
+export default function SignAvatar({ item: asked, step, rate, onSettled, onDone, upcoming = null, paused = false, mirror = false, lively = false, listening = false, near = false, touchable = false }: SignAvatarProps) {
+  /** Touched while she was showing something: she reacts first, then carries on with it. */
+  const [reacting, setReacting] = useState(false);
+  const reactingRef = useRef(reacting);
+  reactingRef.current = reacting;
+  const item = reacting ? null : asked;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const signerRef = useRef<Signer | null>(null);
   // Signs use both arms. Keep the last framing at rest, so the view does not wander.
@@ -75,11 +82,13 @@ export default function SignAvatar({ item, step, rate, onSettled, onDone, upcomi
   const mirrorRef = useRef(mirror);
   mirrorRef.current = mirror;
   if (item) wideRef.current = item.kind !== "letter";
-  else if (lively) wideRef.current = true; // her gestures use both arms
+  else if (lively || reacting) wideRef.current = true; // her gestures use both arms
   const [company] = useState(() => new Company());
   company.listening = listening;
   const aloneRef = useRef(false);
-  aloneRef.current = lively && !item;
+  aloneRef.current = (lively || reacting) && !item;
+  const touchableRef = useRef(touchable);
+  touchableRef.current = touchable;
   /** Where a spot on the screen is, in metres from her head. Set once the scene exists. */
   const locateRef = useRef<((x: number, y: number) => { x: number; y: number }) | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
@@ -175,11 +184,12 @@ export default function SignAvatar({ item, step, rate, onSettled, onDone, upcomi
       renderer.setAnimationLoop(() => {
         const now = performance.now();
         const dt = (now - last) / 1000;
-        if (!visible || pausedRef.current || dt < 1 / (aloneRef.current ? LIVELY_FPS : signer.busy ? 1000 : IDLE_FPS)) return;
+        if (!visible || pausedRef.current || dt < 1 / (aloneRef.current || (!signer.busy && touchableRef.current && company.looking) ? LIVELY_FPS : signer.busy ? 1000 : IDLE_FPS)) return;
         last = now;
         // Idle frames are slow on purpose, so only signing frames say anything about speed.
         if (signer.busy && !aloneRef.current && quality.frame(dt)) renderer.setPixelRatio(quality.ratio);
         // After a hidden tab the gap can be minutes; hair physics would explode.
+        if (touchableRef.current && !aloneRef.current) signer.glance = company.glance(Math.min(dt, 0.1));
         const wasBusy = signer.busy;
         signer.update(Math.min(dt, 0.1));
         if (wasBusy && !signer.busy && itemRef.current) onDoneRef.current?.();
@@ -228,16 +238,20 @@ export default function SignAvatar({ item, step, rate, onSettled, onDone, upcomi
     const signer = signerRef.current;
     if (status !== "ready" || !signer) return;
     const now = itemRef.current;
-    if (!now && lively) {
+    if (!now && (lively || reacting)) {
       company.still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      signer.follow((dt) => company.next(dt), !company.still);
+      signer.follow((dt) => {
+        const pose = company.next(dt);
+        if (reactingRef.current && !company.reacting) setReacting(false);
+        return pose;
+      }, !company.still);
       return () => company.settle();
     }
     if (!now) signer.rest();
     else if (now.kind === "letter") signer.sign(now.char, now.seconds);
     else if (now.kind === "live") signer.follow(now.read);
     else signer.play(motionOf(now.clip), rateRef.current, now.span ?? spanOf(null, now.clip, null));
-  }, [clip, char, live, step, status, lively, company]);
+  }, [clip, char, live, step, status, lively, reacting, company]);
 
   // Working out a sign takes long enough to drop frames, so do it while the previous one plays.
   useEffect(() => {
@@ -246,17 +260,17 @@ export default function SignAvatar({ item, step, rate, onSettled, onDone, upcomi
     return () => clearTimeout(timer);
   }, [upcoming, status]);
 
-  const alone = lively && !item && status === "ready";
+  const canTouch = status === "ready" && (touchable || (lively && !item));
   // On a large screen she follows the pointer, wherever on the page it is.
   useEffect(() => {
-    if (!alone) return;
+    if (!canTouch) return;
     const look = (e: PointerEvent) => {
       const at = locateRef.current?.(e.clientX, e.clientY);
       if (at) company.lookAt(at.x / 0.6, at.y / 0.6);
     };
     window.addEventListener("pointermove", look, { passive: true });
     return () => window.removeEventListener("pointermove", look);
-  }, [alone, company]);
+  }, [canTouch, company]);
 
   const touch = (e: MouseEvent<HTMLButtonElement>) => {
     // From the keyboard there is no spot, so greet.
@@ -270,9 +284,10 @@ export default function SignAvatar({ item, step, rate, onSettled, onDone, upcomi
       else if (at.y < 0 && side < 0.32) where = "arm";
     }
     company.touch(where);
+    if (asked) setReacting(true);
   };
 
-  const caption = item?.kind === "sign" ? item.label : char?.trim();
+  const caption = asked?.kind === "sign" ? asked.label : asked?.kind === "letter" ? asked.char.trim() : "";
 
   return (
     <div className={`avatar${mirror ? " is-mirror" : ""}`} ref={hostRef}>
@@ -288,12 +303,12 @@ export default function SignAvatar({ item, step, rate, onSettled, onDone, upcomi
           {!mirror && " Follow the highlighted letters instead."}
         </p>
       )}
-      {alone && (
+      {canTouch && (
         <button type="button" className="avatar-touch" onClick={touch} aria-label="Say hello to the signer" />
       )}
       {status === "ready" && caption && (
         <span
-          className={`avatar-letter${item?.kind === "sign" ? " is-word" : ""}`}
+          className={`avatar-letter${asked?.kind === "sign" ? " is-word" : ""}`}
           aria-hidden="true"
         >
           {caption}
