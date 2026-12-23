@@ -63,6 +63,8 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
   const wideRef = useRef(false);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const mirrorRef = useRef(mirror);
+  mirrorRef.current = mirror;
   if (item) wideRef.current = item.kind !== "letter";
   else if (lively) wideRef.current = true; // her gestures use both arms
   const [company] = useState(() => new Company());
@@ -149,7 +151,7 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
       locateRef.current = (clientX, clientY) => {
         const box = host.getBoundingClientRect();
         const half = Math.tan((camera.fov * Math.PI) / 360) * 2; // she stands 2 m away
-        const x = ((clientX - box.left) / box.width) * 2 - 1;
+        const x = (((clientX - box.left) / box.width) * 2 - 1) * (mirrorRef.current ? -1 : 1);
         const y = 1 - ((clientY - box.top) / box.height) * 2;
         return { x: x * half * camera.aspect + view.x, y: y * half + view.y };
       };

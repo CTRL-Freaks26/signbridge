@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { HandLandmarker } from "@mediapipe/tasks-vision";
 import { useLiveCopy } from "../hooks/useLiveCopy";
 import { SAMPLES_PER_RECORDING, useSignRecognizer } from "../hooks/useSignRecognizer";
@@ -20,12 +20,32 @@ function copyChoice(): boolean {
   } catch {
     /* storage can be blocked */
   }
-  return window.matchMedia("(min-width: 1000px)").matches;
+  return largeScreen.matches;
 }
+
+/** Where you, the signer and the text stand side by side. The same width as in index.css. */
+const largeScreen = window.matchMedia("(min-width: 1000px)");
+const useLargeScreen = () =>
+  useSyncExternalStore(
+    (changed) => {
+      largeScreen.addEventListener("change", changed);
+      return () => largeScreen.removeEventListener("change", changed);
+    },
+    () => largeScreen.matches,
+  );
+
+/** Hand shapes that are held still, which is what the camera reads best. */
+const FIRST_SIGNS = ["A", "B", "C", "L", "Y", "I love you"];
 
 /** `onScreen`: false while the other direction shows. Nothing needs tracking then. */
 export default function SignToText({ onScreen }: { onScreen: boolean }) {
   const [teaching, setTeaching] = useState(false);
+  /** The name already filled in when teaching opens. */
+  const [toTeach, setToTeach] = useState("");
+  const teach = (label = "") => {
+    setToTeach(label);
+    setTeaching(true);
+  };
   const recognizer = useSignRecognizer({ typing: !teaching });
   const { videoRef, landmarksRef, holdRef, status, progress, transcript, currentPrediction } = recognizer;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -75,6 +95,12 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
     active: copying && onScreen,
     onFail: () => setCopyFailed(true),
   });
+  // On a large screen she has her own column and waits in it, so nothing jumps when the camera
+  // starts. Not before this side is opened: she is a large download.
+  const wide = useLargeScreen();
+  const [opened, setOpened] = useState(onScreen);
+  if (onScreen && !opened) setOpened(true);
+  const showSigner = wide ? copy && opened : copying;
   useEffect(() => {
     if (!running) return;
     let rafId = 0;
@@ -118,19 +144,20 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
     };
   }, [running, videoRef, landmarksRef, holdRef]);
 
-  const taught = Object.keys(recognizer.samplesPerLabel).length;
+  const signs = Object.keys(recognizer.samplesPerLabel).sort((a, b) => a.localeCompare(b));
+  const taught = signs.length;
   const sentence = fixed || transcript;
   const empty = !sentence.trim();
   const cameraOn = status === "loading" || running;
   const { recordingPhase, captured } = recognizer;
 
   return (
-    <section className={`pane pane-sign${cameraOn ? " is-live" : ""}`} aria-labelledby="sign-title">
+    <section className={`pane pane-sign${showSigner ? " has-signer" : ""}`} aria-labelledby="sign-title">
       <div className="pane-head">
         <h2 id="sign-title" className="sr-only">Sign to text</h2>
-        {running && (
-          <button type="button" className="btn is-quiet" onClick={() => chooseCopy(!copying)}>
-            {copying ? "Hide signer" : "Show signer copying me"}
+        {(running || wide) && (
+          <button type="button" className="btn is-quiet" onClick={() => chooseCopy(!showSigner)}>
+            {showSigner ? "Hide signer" : "Show signer copying me"}
           </button>
         )}
         {cameraOn && (
@@ -143,14 +170,14 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
             type="button"
             className="btn is-quiet"
             disabled={recordingPhase !== "idle"}
-            onClick={() => setTeaching(!teaching)}
+            onClick={() => (teaching ? setTeaching(false) : teach())}
           >
             {teaching ? "Done" : "Teach"}
           </button>
         )}
       </div>
 
-      <div className={`mirror${copying ? " is-copying" : ""}`}>
+      <div className="mirror">
       <div className="stage camera">
         {/* muted + playsInline are required for autoplay on mobile browsers */}
         <video ref={videoRef} muted playsInline aria-label="Your camera">
@@ -229,12 +256,12 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
         )}
       </div>
 
-      {copying && (
-        <section className="signer-tile" aria-label="The signer, copying you">
+      {showSigner && (
+        <section className="signer-tile" aria-label={copying ? "The signer, copying you" : "The signer"}>
           <Suspense fallback={<div className="avatar"><Loader label="Downloading the signer" value={0} /></div>}>
-            <SignAvatar item={mirror.item} step={0} rate={1} mirror />
+            <SignAvatar item={copying && mirror.seen ? mirror.item : null} step={0} rate={1} mirror lively={wide} />
           </Suspense>
-          {!mirror.seen ? (
+          {!copying ? null : !mirror.seen ? (
             <p className="signer-note number" role="status">
               {mirror.progress < 1
                 ? `Downloading movement tracking ${Math.round(mirror.progress * 100)}%`
@@ -255,16 +282,28 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
       </div>
 
       {teaching ? (
-        <TeachSigns recognizer={recognizer} />
+        <TeachSigns key={toTeach} recognizer={recognizer} firstLabel={toTeach} />
       ) : (
         <div className="controls">
           {taught === 0 && empty ? (
             <div className="prompt">
               <p className="sentence">No signs taught yet</p>
               <p>SignBridge reads only the signs you have shown it. Teaching one takes about 3 seconds.</p>
-              <button type="button" className="btn" onClick={() => setTeaching(true)}>
+              <button type="button" className="btn" onClick={() => teach()}>
                 Teach a sign
               </button>
+              <div className="sign-list">
+                <h3>Easy ones to start with</h3>
+                <ul className="taught">
+                  {FIRST_SIGNS.map((name) => (
+                    <li key={name}>
+                      <button type="button" onClick={() => teach(name)}>
+                        <strong>{name}</strong>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             </div>
           ) : (
             <>
@@ -315,6 +354,26 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
                   {fixing ? "Fixing…" : fixed ? "Show original" : "Fix spelling"}
                 </button>
               </div>
+              {taught > 0 && (
+                <div className="sign-list">
+                  <h3>Signs it knows</h3>
+                  <ul className="taught">
+                    {signs.map((name) => (
+                      <li key={name}>
+                        {/* Lights up while the camera sees it. Pressing it teaches it again. */}
+                        <button
+                          type="button"
+                          className={currentPrediction?.label === name ? "is-seen" : undefined}
+                          aria-label={`Teach ${name} again`}
+                          onClick={() => teach(name)}
+                        >
+                          <strong>{name}</strong>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </>
           )}
         </div>

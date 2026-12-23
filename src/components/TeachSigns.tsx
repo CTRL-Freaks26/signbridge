@@ -4,10 +4,16 @@ import type { useSignRecognizer } from "../hooks/useSignRecognizer";
 
 type Notice = { text: string; undo?: () => void };
 
+type TeachSignsProps = {
+  recognizer: ReturnType<typeof useSignRecognizer>;
+  /** The name to start with. */
+  firstLabel?: string;
+};
+
 /** Takes the place of the text while you teach, so the camera stays in view. */
-export default function TeachSigns({ recognizer }: { recognizer: ReturnType<typeof useSignRecognizer> }) {
+export default function TeachSigns({ recognizer, firstLabel = "" }: TeachSignsProps) {
   const { status, samplesPerLabel, recordingPhase, addSamples, exportSamples, importSamples } = recognizer;
-  const [label, setLabel] = useState("");
+  const [label, setLabel] = useState(firstLabel);
   const [notice, setNotice] = useState<Notice | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recording = recordingPhase !== "idle";

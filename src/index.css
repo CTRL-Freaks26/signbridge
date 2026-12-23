@@ -198,7 +198,7 @@ details > :last-child { margin-bottom: 1rem; }
 
 .stage { position: relative; min-width: 0; overflow: hidden; container-type: size; }
 
-/* You, and the signer copying you: in the corner on a phone, side by side on a large screen. */
+/* You, and the signer copying you: in the corner on a phone, a column each on a large screen. */
 .mirror { position: relative; display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; }
 .signer-tile {
   --field: var(--lagoon);
@@ -261,6 +261,9 @@ details > :last-child { margin-bottom: 1rem; }
 .taught { display: flex; flex-wrap: wrap; gap: 0.4rem; max-height: 9rem; overflow-y: auto; }
 .taught button { display: flex; align-items: baseline; gap: 0.5rem; min-height: 2.75rem; padding: 0.55rem 0.8rem; border-radius: 0.3rem; background: var(--tint); }
 .taught span { font-size: 0.95rem; }
+.taught .is-seen { background: var(--ink); color: var(--field); }
+/* On a phone the camera needs this room. */
+.sign-list { display: none; }
 
 /* ---------- The signer ---------- */
 
@@ -411,18 +414,26 @@ dialog { border: 0; color: var(--ink); }
   .toggle a { padding-inline: 1.5rem; }
   .nav-more { display: inline; }
 
-  .pane { grid-template-rows: auto minmax(16rem, 1fr) auto; }
-  .is-copying { grid-template-columns: 1fr 1fr; }
+  /* People are tall, so each gets a tall picture: you, the signer, then the words. */
+  .pane-sign { grid-template: auto minmax(0, 1fr) / minmax(0, 1.5fr) minmax(23rem, 1fr); height: calc(100dvh - var(--nav)); min-height: 34rem; }
+  .pane-sign.has-signer { grid-template-columns: minmax(0, 2.1fr) minmax(22rem, 1fr); }
+  .has-signer .mirror { grid-template-columns: 1.1fr 1fr; }
+  .mirror { grid-row: 1 / -1; }
+  .pane-sign .pane-head { grid-column: 2; grid-row: 1; flex-wrap: wrap; padding-top: 1rem; }
+  .pane-sign .controls { grid-column: 2; grid-row: 2; align-content: start; min-height: 0; padding-bottom: 2rem; overflow-y: auto; }
+  /* The text takes the room that is left, and scrolls in it. */
+  .pane-sign .controls:has(> .sentence-box) { grid-template-rows: minmax(6rem, 1fr); }
+  .pane-sign .sentence-box { max-height: none; align-content: start; }
+  .sign-list { display: grid; gap: 0.6rem; margin-top: 0.75rem; }
+  .sign-list h3 { margin: 0; font-size: 1.0625rem; font-weight: 650; }
+  .sign-list .taught { max-height: 24dvh; }
+  .pane-sign .controls > .taught { max-height: none; }
+  .pane-sign .composer { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .pane-sign .composer .btn { justify-self: start; }
   .signer-tile { position: relative; inset: auto; width: auto; max-width: none; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
   .signer-tile .loader-label { font-size: 1.25rem; }
   .signer-tile .hand { width: 88px !important; }
   .signer-tile .signer-note { inset: auto auto 0 0; padding: 0.5rem 1rem; font-size: 1.0625rem; }
-  /* Words left, what to do with them right, each under its own picture. */
-  .pane-sign .controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 0.5rem calc(var(--gap) * 2); min-height: 11.5rem; padding-block: 1.25rem 1.5rem; }
-  .pane-sign .controls > .row.is-actions { grid-column: 2; grid-row: 1; }
-  .pane-sign .controls > .row.is-tight { grid-column: 2; }
-  .pane-sign .sentence-box { grid-row: span 2; }
-
   /* The signer keeps most of the screen; the sentence is written beside it. */
   .pane-speech { grid-template: auto minmax(0, 1fr) / minmax(0, 1.5fr) minmax(24rem, 1fr); }
   .pane-speech .stage { grid-row: 1 / -1; }
