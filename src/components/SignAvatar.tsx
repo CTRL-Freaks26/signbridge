@@ -1,0 +1,197 @@
+import { useEffect, useRef, useState } from "react";
+import * as THREE from "three";
+import { VRMUtils } from "@pixiv/three-vrm";
+import { loadAvatar } from "../lib/avatar/loadAvatar";
+import { Signer } from "../lib/avatar/signer";
+import { ASL_POSES } from "../lib/avatar/aslPoses";
+import { toMotion } from "../lib/avatar/signMotion";
+import { PictureQuality } from "../lib/avatar/pictureQuality";
+import type { SignClip } from "../lib/avatar/signClip";
+
+/** One thing to sign: a letter (or a space, which relaxes the hand), or a recorded sign. */
+export type SignItem =
+  | { kind: "letter"; char: string; seconds: number }
+  | { kind: "sign"; label: string; clip: SignClip };
+
+type SignAvatarProps = {
+  /** What to sign now, or null to lower the arms. */
+  item: SignItem | null;
+  /** Changes on every new item, so the second "L" of "LL" is signed too. */
+  step: number;
+  /** Speed of recorded signs: 1 = as recorded. */
+  rate: number;
+  /** Called once the avatar can sign, or has failed for good, so playback may begin. */
+  onSettled?: () => void;
+};
+
+/** Frame rate while the avatar only breathes. Saves CPU for the hand tracking. */
+const IDLE_FPS = 15;
+
+/** Camera framing: view angle in degrees, and offset from the head in metres. */
+const CLOSE_UP = { angle: 19, x: -0.13, y: -0.05 }; // face and the spelling hand
+const WIDE = { angle: 25, x: 0, y: -0.17 }; // both arms, down to the waist
+
+
+/** 3D character that fingerspells and performs recorded signs. Decorative for screen readers: the text is shown beside it. */
+export default function SignAvatar({ item, step, rate, onSettled }: SignAvatarProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const signerRef = useRef<Signer | null>(null);
+  // Recorded signs use both arms. Keep the last framing at rest, so the view does not wander.
+  const wideRef = useRef(false);
+  if (item) wideRef.current = item.kind === "sign";
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+
+  // ---- Scene: created once ----
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    let disposed = false;
+    let cleanup = () => {};
+
+    const start = async () => {
+      // Throws when WebGL is unavailable; handled below like a failed download.
+      const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      cleanup = () => {
+        renderer.dispose();
+        renderer.domElement.remove();
+      };
+      const vrm = await loadAvatar();
+      if (disposed) {
+        VRMUtils.deepDispose(vrm.scene);
+        return;
+      }
+
+      const quality = new PictureQuality(window.devicePixelRatio);
+      renderer.setPixelRatio(quality.ratio);
+      renderer.domElement.setAttribute("aria-hidden", "true");
+      host.append(renderer.domElement);
+
+      const scene = new THREE.Scene();
+      scene.add(vrm.scene, new THREE.AmbientLight(0xffffff, 1.2));
+      const light = new THREE.DirectionalLight(0xffffff, 2.2);
+      light.position.set(-1, 1.5, 2);
+      scene.add(light);
+
+      const signer = new Signer(vrm, ASL_POSES);
+      signerRef.current = signer;
+
+      const head = vrm.humanoid
+        .getNormalizedBoneNode("head")!
+        .getWorldPosition(new THREE.Vector3());
+      const camera = new THREE.PerspectiveCamera(CLOSE_UP.angle, 1, 0.1, 20);
+      const view = { ...CLOSE_UP };
+      const aimCamera = (blend: number) => {
+        const goal = wideRef.current ? WIDE : CLOSE_UP;
+        view.angle += (goal.angle - view.angle) * blend;
+        view.x += (goal.x - view.x) * blend;
+        view.y += (goal.y - view.y) * blend;
+        camera.fov = view.angle;
+        camera.position.set(view.x, head.y + view.y, 2);
+        camera.lookAt(view.x, head.y + view.y, 0);
+        camera.updateProjectionMatrix();
+      };
+      aimCamera(1);
+
+      const resize = () => {
+        const { clientWidth: w, clientHeight: h } = host;
+        if (!w || !h) return;
+        renderer.setSize(w, h, false);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+      };
+      const resizeObserver = new ResizeObserver(resize);
+      resizeObserver.observe(host);
+      resize();
+
+      // Prepare the materials first. Doing it during the first sign makes that sign stutter.
+      await renderer.compileAsync(scene, camera);
+      if (disposed) {
+        resizeObserver.disconnect();
+        VRMUtils.deepDispose(vrm.scene);
+        return;
+      }
+
+      let visible = true;
+      const visibility = new IntersectionObserver(([entry]) => {
+        visible = entry.isIntersecting;
+      });
+      visibility.observe(host);
+
+      let last = performance.now();
+      renderer.setAnimationLoop(() => {
+        const now = performance.now();
+        const dt = (now - last) / 1000;
+        if (!visible || (!signer.busy && dt < 1 / IDLE_FPS)) return;
+        last = now;
+        // Idle frames are slow on purpose, so only signing frames say anything about speed.
+        if (signer.busy && quality.frame(dt)) renderer.setPixelRatio(quality.ratio);
+        // After a hidden tab the gap can be minutes; hair physics would explode.
+        signer.update(Math.min(dt, 0.1));
+        aimCamera(1 - Math.exp(-dt * 5)); // glides, at the same speed at any frame rate
+        renderer.render(scene, camera);
+      });
+
+      cleanup = () => {
+        signerRef.current = null;
+        renderer.setAnimationLoop(null);
+        resizeObserver.disconnect();
+        visibility.disconnect();
+        VRMUtils.deepDispose(vrm.scene);
+        renderer.dispose();
+        renderer.domElement.remove();
+      };
+      setStatus("ready");
+    };
+
+    start().catch((err) => {
+      console.warn("SignBridge: the 3D signer could not start.", err);
+      if (!disposed) setStatus("failed");
+    });
+    return () => {
+      disposed = true;
+      cleanup();
+    };
+  }, []);
+
+  const onSettledRef = useRef(onSettled);
+  onSettledRef.current = onSettled;
+  useEffect(() => {
+    if (status !== "loading") onSettledRef.current?.();
+  }, [status]);
+
+  // ---- Follow playback ----
+  // Read through refs: moving the speed slider must not restart the current sign.
+  const itemRef = useRef(item);
+  itemRef.current = item;
+  const rateRef = useRef(rate);
+  rateRef.current = rate;
+  const clip = item?.kind === "sign" ? item.clip : null;
+  const char = item?.kind === "letter" ? item.char : null;
+  useEffect(() => {
+    const signer = signerRef.current;
+    if (status !== "ready" || !signer) return;
+    const now = itemRef.current;
+    if (!now) signer.rest();
+    else if (now.kind === "letter") signer.sign(now.char, now.seconds);
+    else signer.play(toMotion(now.clip), rateRef.current);
+  }, [clip, char, step, status]);
+
+  const caption = item?.kind === "sign" ? item.label : item?.char.trim();
+
+  return (
+    <div className="avatar" ref={hostRef}>
+      {status === "loading" && <p role="status">Loading the signer…</p>}
+      {status === "failed" && (
+        <p role="status">The 3D signer cannot run on this device. Use the letters below.</p>
+      )}
+      {status === "ready" && caption && (
+        <span
+          className={`avatar-letter${item?.kind === "sign" ? " is-word" : ""}`}
+          aria-hidden="true"
+        >
+          {caption}
+        </span>
+      )}
+    </div>
+  );
+}
