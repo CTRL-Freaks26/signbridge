@@ -1,7 +1,8 @@
 import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import { aslAlphabet, isSignable } from '../lib/aslAlphabet';
 import { formatLocally } from '../lib/gemma';
-import { clipSeconds, type SignClip } from '../lib/avatar/signClip';
+import type { SignClip } from '../lib/avatar/signClip';
+import { spanOf, spanSeconds, type Span } from '../lib/avatar/sentence';
 import {
   findSigns,
   LANGUAGE_NAMES,
@@ -28,7 +29,7 @@ const NORMAL_SPEED = 700;
 
 /** A word of the sentence: signed if a recording exists, spelled if not. */
 type Word = { text: string; clip: SignClip | null };
-type Step = { kind: 'letter'; char: string } | { kind: 'sign'; label: string; clip: SignClip };
+type Step = { kind: 'letter'; char: string } | { kind: 'sign'; label: string; clip: SignClip; span: Span };
 
 interface SpeechRecognitionAlternative {
   transcript: string;
@@ -122,26 +123,35 @@ const SpeechToSign: React.FC = () => {
   const { steps, spelled } = useMemo(() => {
     const steps: Step[] = [];
     const spelled: { word: Word; letters: string[]; start: number }[] = [];
-    for (const word of words) {
-      const letters = word.clip ? [] : [...word.text.toUpperCase()].filter(isSignable);
-      if (!word.clip && letters.length === 0) continue;
-      // The hand relaxes between two spelled words. Recorded signs start and end at rest.
+    const shown = words
+      .map((word) => ({
+        word,
+        letters: word.clip ? [] : [...word.text.toUpperCase()].filter(isSignable),
+      }))
+      .filter(({ word, letters }) => word.clip || letters.length > 0);
+    const neighbour = (i: number) => (shown[i] ? shown[i].word.clip ?? 'letter' : null);
+    for (const [i, { word, letters }] of shown.entries()) {
+      // The hand relaxes between two spelled words. Recorded signs flow into what follows.
       if (steps.length > 0 && steps[steps.length - 1].kind === 'letter' && !word.clip) {
         steps.push({ kind: 'letter', char: ' ' });
       }
       spelled.push({ word, letters, start: steps.length });
-      if (word.clip) steps.push({ kind: 'sign', label: word.text, clip: word.clip });
+      if (word.clip) {
+        const span = spanOf(neighbour(i - 1), word.clip, neighbour(i + 1));
+        steps.push({ kind: 'sign', label: word.text, clip: word.clip, span });
+      }
       else steps.push(...letters.map((char): Step => ({ kind: 'letter', char })));
     }
     return { steps, spelled };
   }, [words]);
 
   const current = playbackIndex >= 0 ? steps[playbackIndex] : undefined;
+  const following = steps.slice(playbackIndex + 1).find((s) => s.kind === 'sign');
   const signRate = NORMAL_SPEED / playbackSpeed;
   const stepMs = !current
     ? 0
     : current.kind === 'sign'
-      ? clipSeconds(current.clip, signRate) * 1000
+      ? spanSeconds(current.span, signRate) * 1000
       : letterDuration(current.char, playbackSpeed, steps[playbackIndex - 1]?.kind !== 'letter');
   const item: SignItem | null = !current
     ? null
@@ -354,6 +364,7 @@ const SpeechToSign: React.FC = () => {
             item={item}
             step={playbackIndex}
             rate={signRate}
+            upcoming={following?.clip}
             onSettled={() => setAvatarSettled(true)}
           />
         </Suspense>

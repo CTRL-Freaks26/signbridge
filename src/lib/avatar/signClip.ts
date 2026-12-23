@@ -55,10 +55,3 @@ export function isSignClip(value: unknown): value is SignClip {
     )
   );
 }
-
-/** Time the avatar takes to move into the first position of a sign. */
-export const SIGN_LEAD_IN_S = 0.35;
-
-/** How long the avatar needs for a sign. `rate` 1 = as recorded. */
-export const clipSeconds = (clip: SignClip, rate: number): number =>
-  SIGN_LEAD_IN_S + clip.frames[clip.frames.length - 1].t / rate;

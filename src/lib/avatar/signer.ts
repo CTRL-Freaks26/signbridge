@@ -13,7 +13,7 @@
 import * as THREE from "three";
 import type { VRM, VRMHumanBoneName } from "@pixiv/three-vrm";
 import { RELAXED, type Finger, type HandPose, type PoseSet, type Vec3 } from "./aslPoses";
-import { SIGN_LEAD_IN_S } from "./signClip";
+import type { Span } from "./sentence";
 import type { ArmKey, LivePose, Motion, Side, Together } from "./signMotion";
 
 const FINGERS = ["Index", "Middle", "Ring", "Little"] as const;
@@ -83,6 +83,13 @@ class Arm {
   readonly current: State;
   from: State;
   target: State;
+  /** Seconds to get from `from` to `target`. */
+  blend = REST_BLEND_S;
+  /** Wrist speed when leaving `from` and when arriving at `target`, per second. */
+  readonly leaving = new THREE.Vector3();
+  readonly arriving = new THREE.Vector3();
+  private readonly lastWrist = new THREE.Vector3();
+  private readonly velocity = new THREE.Vector3();
   /** Palm length: the unit for `offset` and `move`, so poses fit any avatar size. */
   readonly palm: number;
   readonly reach: number;
@@ -136,9 +143,36 @@ class Arm {
   }
 
   /** Leave from where the arm IS, so interrupting a sign never makes it jump. */
-  aim(target: State): void {
+  aim(target: State, blend: number): void {
     this.from = copy(this.current);
     this.target = target;
+    this.blend = blend;
+    this.leaving.set(0, 0, 0);
+    this.arriving.set(0, 0, 0);
+  }
+
+  /** Do not stop between two signs: leave at the speed the hand has, arrive at `arriving`. */
+  flow(arriving: THREE.Vector3): void {
+    // Cap both speeds, or a short way would turn into a loop.
+    const most = (1.5 * this.from.wrist.distanceTo(this.target.wrist) + 0.02) / this.blend;
+    this.leaving.copy(this.velocity).clampLength(0, most);
+    this.arriving.copy(arriving).clampLength(0, most);
+  }
+
+  /** Move along from `from` to `target`. `elapsed` in seconds. */
+  approach(elapsed: number): void {
+    const t = Math.min(elapsed / this.blend, 1);
+    mix(this.current, this.from, this.target, ease(t));
+    // With `ease` this is a cubic Hermite curve: it matches the speeds at both ends.
+    this.current.wrist
+      .addScaledVector(this.leaving, t * (1 - t) ** 2 * this.blend)
+      .addScaledVector(this.arriving, -t * t * (1 - t) * this.blend);
+  }
+
+  /** Remember how fast the wrist moves. Call once per drawn frame. */
+  measure(dt: number): void {
+    if (dt > 0) this.velocity.copy(this.current.wrist).sub(this.lastWrist).divideScalar(dt);
+    this.lastWrist.copy(this.current.wrist);
   }
 
   /** A hand shape at the usual fingerspelling spot: in front of the shoulder, slightly out. */
@@ -392,13 +426,15 @@ function steady(fitted: State[], recorded: State[]): void {
 }
 
 /** A recorded sign fitted to this avatar. */
-type Recording = { times: number[]; rate: number; left: State[] | null; right: State[] | null };
+type Fitted = { left: State[] | null; right: State[] | null };
+type Recording = Fitted & { times: number[]; rate: number; from: number; to: number };
 
 export class Signer {
   private readonly left: Arm;
   private readonly right: Arm;
   private pose: HandPose | null = null;
   private recording: Recording | null = null;
+  private readonly fitted = new WeakMap<Motion, Fitted>();
   private live: (() => LivePose) | null = null;
   /** The live position last worked out, and the arm states that came from it. */
   private seen: LivePose | null = null;
@@ -439,10 +475,14 @@ export class Signer {
       blend,
       Math.max(seconds - blend, 0.05),
     );
+    // Lowering the other hand after a two-handed sign may go on during the next letters.
+    this.left.blend = REST_BLEND_S;
   }
 
-  /** Play a recorded sign. `rate` 1 = as recorded, 0.5 = half speed. */
-  play(motion: Motion, rate: number): void {
+  /** Fit a recorded sign to this avatar. Done early for the next sign, so playing never waits. */
+  prepare(motion: Motion): Fitted {
+    const done = this.fitted.get(motion);
+    if (done) return done;
     const fitted = motion.times.map((_, i) =>
       fitPair(this.left, motion.left?.[i] ?? null, this.right, motion.right?.[i] ?? null, motion.together[i]),
     );
@@ -450,18 +490,36 @@ export class Signer {
     const right = motion.right && fitted.map((f) => f.right!);
     if (left) steady(left, motion.left!.map((k) => this.left.recorded(k)));
     if (right) steady(right, motion.right!.map((k) => this.right.recorded(k)));
+    const result = { left, right };
+    this.fitted.set(motion, result);
+    return result;
+  }
+
+  /** Play `span` of a recorded sign. `rate` 1 = as recorded, 0.5 = half speed. */
+  play(motion: Motion, rate: number, { from, to, lead }: Span): void {
+    const { left, right } = this.prepare(motion);
+    const { times } = motion;
     this.pose = null;
     this.repeat = false;
     this.lastChar = "";
     // A sign can end anywhere, so give a letter that follows it time to travel.
     this.raised = false;
+    const first = Math.min(Math.max(0, times.findIndex((t) => t >= from)), times.length - 2);
     this.start(
-      left?.[0] ?? this.left.restState(),
-      right?.[0] ?? this.right.restState(),
-      SIGN_LEAD_IN_S,
-      motion.duration / rate,
+      left?.[first] ?? this.left.restState(),
+      right?.[first] ?? this.right.restState(),
+      lead / rate,
+      (to - from) / rate,
     );
-    this.recording = { times: motion.times, rate, left, right };
+    for (const [arm, states] of [[this.left, left], [this.right, right]] as const) {
+      // A hand this sign does not use sinks slowly, while the other one is already signing.
+      if (!states) arm.blend = REST_BLEND_S;
+      else {
+        const step = states[first + 1].wrist.clone().sub(states[first].wrist);
+        arm.flow(step.multiplyScalar(rate / (times[first + 1] - times[first])));
+      }
+    }
+    this.recording = { times, rate, from, to, left, right };
   }
 
   /** Copy someone in real time. `read` returns their latest position; it is asked every frame. */
@@ -481,7 +539,10 @@ export class Signer {
 
   /** True while the arms are moving, so the caller can render less often when nothing happens. */
   get busy(): boolean {
-    return this.live !== null || this.elapsed < this.blend + this.hold;
+    return (
+      this.live !== null ||
+      this.elapsed < Math.max(this.blend + this.hold, this.left.blend, this.right.blend)
+    );
   }
 
   update(dt: number): void {
@@ -499,19 +560,21 @@ export class Signer {
       this.chase(left, this.goals.left, dt);
       this.chase(right, this.goals.right, dt);
     } else if (this.recording && after > 0) {
-      this.sample(this.recording, after * this.recording.rate);
+      const { from, to, rate } = this.recording;
+      this.sample(this.recording, Math.min(from + after * rate, to));
     } else {
-      const t = ease(Math.min(this.elapsed / this.blend, 1));
-      for (const arm of [left, right]) mix(arm.current, arm.from, arm.target, t);
+      for (const arm of [left, right]) arm.approach(this.elapsed);
       // Letters drawn in the air start once the hand shape is formed.
       if (this.pose?.motion) {
         this.applyMotion(this.pose, THREE.MathUtils.clamp(after / (this.hold * 0.85), 0, 1));
       }
-      if (this.repeat) right.current.wrist.x -= Math.sin(t * Math.PI) * right.palm * 0.45;
+      if (this.repeat) right.current.wrist.x -= Math.sin(ease(Math.min(this.elapsed / this.blend, 1)) * Math.PI) * right.palm * 0.45;
     }
 
-    left.apply();
-    right.apply();
+    for (const arm of [left, right]) {
+      arm.measure(dt);
+      arm.apply();
+    }
     this.idle();
     this.vrm.update(dt);
   }
@@ -525,8 +588,8 @@ export class Signer {
   }
 
   private start(left: State, right: State, blend: number, hold: number): void {
-    this.left.aim(left);
-    this.right.aim(right);
+    this.left.aim(left, blend);
+    this.right.aim(right, blend);
     this.recording = null;
     this.live = null;
     this.blend = blend;
@@ -541,7 +604,9 @@ export class Signer {
     const b = found < 0 ? last : Math.max(found, 1);
     const k = THREE.MathUtils.clamp((time - times[b - 1]) / (times[b] - times[b - 1]), 0, 1);
     if (left) mix(this.left.current, left[b - 1], left[b], k);
+    else this.left.approach(this.elapsed);
     if (right) mix(this.right.current, right[b - 1], right[b], k);
+    else this.right.approach(this.elapsed);
   }
 
   private applyMotion(pose: HandPose, t: number): void {

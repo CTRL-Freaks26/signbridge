@@ -110,6 +110,10 @@ tracking runs after filming, frame by frame, so a slow laptop gives the same qua
 longer. The video never leaves the browser and is not saved. Facial expression, which carries
 grammar in both languages, is not captured yet, and word order stays English.
 
+In a sentence, recorded signs flow into each other: the raising and lowering of the hands between
+two signs is left out, and the avatar carries its speed from one sign into the next
+(`src/lib/avatar/sentence.ts`).
+
 ### Sharing a dataset
 
 - **Export JSON** downloads `samples.json`; **Import JSON** merges a file into your data.

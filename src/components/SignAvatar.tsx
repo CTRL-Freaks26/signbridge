@@ -4,14 +4,15 @@ import { VRMUtils } from "@pixiv/three-vrm";
 import { loadAvatar } from "../lib/avatar/loadAvatar";
 import { Signer } from "../lib/avatar/signer";
 import { ASL_POSES } from "../lib/avatar/aslPoses";
-import { toMotion, type LivePose } from "../lib/avatar/signMotion";
+import { spanOf, type Span } from "../lib/avatar/sentence";
+import { toMotion, type LivePose, type Motion } from "../lib/avatar/signMotion";
 import { PictureQuality } from "../lib/avatar/pictureQuality";
 import type { SignClip } from "../lib/avatar/signClip";
 
 /** What to do: a letter (or a space, which relaxes the hand), a recorded sign, or copy someone live. */
 export type SignItem =
   | { kind: "letter"; char: string; seconds: number }
-  | { kind: "sign"; label: string; clip: SignClip }
+  | { kind: "sign"; label: string; clip: SignClip; span?: Span }
   | { kind: "live"; read: () => LivePose };
 
 type SignAvatarProps = {
@@ -23,6 +24,8 @@ type SignAvatarProps = {
   rate: number;
   /** Called once the avatar can sign, or has failed for good, so playback may begin. */
   onSettled?: () => void;
+  /** The recorded sign that comes after `item`, to get it ready in time. */
+  upcoming?: SignClip | null;
   /** Stop drawing, to leave the processor to something more urgent. */
   paused?: boolean;
   /** Show the picture flipped, like a mirror. Only the view changes, never the sign. */
@@ -38,7 +41,14 @@ const WIDE = { angle: 25, x: 0, y: -0.17 }; // both arms, down to the waist
 
 
 /** 3D character that fingerspells and performs recorded signs. Decorative for screen readers: the text is shown beside it. */
-export default function SignAvatar({ item, step, rate, onSettled, paused = false, mirror = false }: SignAvatarProps) {
+const motions = new WeakMap<SignClip, Motion>();
+const motionOf = (clip: SignClip): Motion => {
+  let motion = motions.get(clip);
+  if (!motion) motions.set(clip, (motion = toMotion(clip)));
+  return motion;
+};
+
+export default function SignAvatar({ item, step, rate, onSettled, upcoming = null, paused = false, mirror = false }: SignAvatarProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const signerRef = useRef<Signer | null>(null);
   // Signs use both arms. Keep the last framing at rest, so the view does not wander.
@@ -182,8 +192,15 @@ export default function SignAvatar({ item, step, rate, onSettled, paused = false
     if (!now) signer.rest();
     else if (now.kind === "letter") signer.sign(now.char, now.seconds);
     else if (now.kind === "live") signer.follow(now.read);
-    else signer.play(toMotion(now.clip), rateRef.current);
+    else signer.play(motionOf(now.clip), rateRef.current, now.span ?? spanOf(null, now.clip, null));
   }, [clip, char, live, step, status]);
+
+  // Working out a sign takes long enough to drop frames, so do it while the previous one plays.
+  useEffect(() => {
+    if (status !== "ready" || !upcoming) return;
+    const timer = setTimeout(() => signerRef.current?.prepare(motionOf(upcoming)), 50);
+    return () => clearTimeout(timer);
+  }, [upcoming, status]);
 
   const caption = item?.kind === "sign" ? item.label : char?.trim();
 
