@@ -24,6 +24,14 @@ type Phase =
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** What was understood, so a problem is visible before the sign is kept. */
+function summary(clip: SignClip, filmed: number): string {
+  const kept = clip.frames[clip.frames.length - 1].t;
+  const seen = (side: "left" | "right") =>
+    Math.round((clip.frames.filter((f) => f[side]).length / clip.frames.length) * 100);
+  return `Kept ${kept.toFixed(1)} of ${filmed.toFixed(1)} seconds. Left hand seen ${seen("left")}% of the time, right hand ${seen("right")}%.`;
+}
+
 function download(clip: SignClip) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(clip)], { type: "application/json" }));
   const a = document.createElement("a");
@@ -93,10 +101,12 @@ export default function SignRecorder() {
     try {
       // Loaded on demand: the tracking models are large.
       const { trackVideo } = await import("../lib/avatar/trackVideo");
-      const clip = await trackVideo(video, word.trim(), language, (done) => {
+      const { clip, filmed } = await trackVideo(video, word.trim(), language, (done) => {
         if (mounted.current) setPhase({ name: "tracking", percent: Math.round(done * 100) });
       });
-      if (mounted.current) setPhase({ name: "review", clip });
+      if (!mounted.current) return;
+      setMessage(summary(clip, filmed));
+      setPhase({ name: "review", clip });
     } catch (err) {
       if (!mounted.current) return;
       setMessage(err instanceof Error ? err.message : "The sign could not be read. Try again.");
@@ -242,7 +252,7 @@ export default function SignRecorder() {
           <p role="status">{message}</p>
           <ul className="muted tips">
             <li>Show your head, your shoulders and both hands, with light in front of you.</li>
-            <li>Start and end with your hands resting. The still parts are cut off.</li>
+            <li>Start with your hands resting. Waiting before and after the sign is cut off.</li>
             <li>The video stays on this computer and is thrown away. Only movement points are kept.</li>
           </ul>
         </section>

@@ -36,7 +36,7 @@ let trackers: Promise<[HandLandmarker, PoseLandmarker]> | null = null;
  * A failed download is forgotten, so trying again can work.
  */
 function loadTrackers() {
-  trackers ??= Promise.all([createHandLandmarker("CPU"), createPoseLandmarker()]).catch((err) => {
+  trackers ??= Promise.all([createHandLandmarker("CPU", 0.3), createPoseLandmarker()]).catch((err) => {
     trackers = null;
     throw err;
   });
@@ -78,7 +78,7 @@ export async function trackVideo(
   word: string,
   language: SignLanguage,
   onProgress: (fraction: number) => void,
-): Promise<SignClip> {
+): Promise<{ clip: SignClip; filmed: number }> {
   const [handTracker, poseTracker] = await loadTrackers();
   const video = document.createElement("video");
   video.muted = true;
@@ -128,7 +128,7 @@ export async function trackVideo(
     if (!frames.some((f) => f.left || f.right)) {
       throw new Error("No hands were seen. Try more light and keep your hands in view.");
     }
-    return trimClip({ version: 1, language, word, frames });
+    return { clip: trimClip({ version: 1, language, word, frames }), filmed: duration };
   } finally {
     video.removeAttribute("src");
     video.load();

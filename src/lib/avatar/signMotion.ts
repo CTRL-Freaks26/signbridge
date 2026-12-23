@@ -1,7 +1,7 @@
 /** Turns a recorded sign (points in space) into arm positions and hand shapes for the avatar. */
 import * as THREE from "three";
 import type { Finger, HandPose, Thumb, Vec3 } from "./aslPoses";
-import type { ClipFrame, SignClip } from "./signClip";
+import type { SignClip } from "./signClip";
 
 export type Side = "left" | "right";
 
@@ -32,30 +32,49 @@ const deg = THREE.MathUtils.radToDeg;
 const clamp = THREE.MathUtils.clamp;
 
 /**
- * Cut the still parts before and after the sign. People start and end in the same resting
- * position, so the sign is whatever happens between leaving it and coming back.
+ * Cut the waiting before and after the sign. Losing part of a sign is far worse than keeping
+ * some stillness, so this only cuts when it is sure:
+ *  - before: while the hands have not left their starting position, and that position is low;
+ *  - after: only if the hands came BACK to the starting position, or dropped below it.
+ * Many signs end with a held hand, or move only the fingers. Those are not waiting.
  */
 export function trimClip(clip: SignClip): SignClip {
   const { frames } = clip;
   const MOVED = 0.07; // metres; above tracking jitter, below any real sign
+  const RETURNED = 0.12; // nobody returns to exactly the same spot
+  const RAISED = -0.12; // metres from the shoulders; hands above this are not resting
   const STEADY = 3; // frames; a single misread frame is not movement
-  /** Resting wrists: the middle value of a few frames, because any one of them can be off. */
-  const resting = (few: ClipFrame[]) =>
-    [4, 5].map((i) =>
-      [0, 1, 2].map((axis) => few.map((f) => f.body[i][axis]).sort((a, b) => a - b)[few.length >> 1]),
-    ) as Vec3[];
-  /** Index of the first frame of a lasting movement away from the first frames of `list`. */
-  const leaves = (list: ClipFrame[]) => {
-    const rest = resting(list.slice(0, 5));
-    const away = list.map((f) => rest.some((r, n) => v(f.body[4 + n]).distanceTo(v(r)) > MOVED));
-    return away.findIndex((_, i) => i + STEADY <= away.length && away.slice(i, i + STEADY).every(Boolean));
+  const PADDING = Math.min(6, frames.length); // about a quarter second kept on both sides
+
+  // Wrists relative to the shoulders, so leaning or shifting on a chair is not movement.
+  const wrists = frames.map(({ body }) => {
+    const centre = v(body[0]).add(v(body[1])).multiplyScalar(0.5);
+    return [v(body[4]).sub(centre), v(body[5]).sub(centre)];
+  });
+  // Starting position: the middle value of a few frames, because any one of them can be off.
+  const start = [0, 1].map((side) => {
+    const middle = (axis: "x" | "y" | "z") =>
+      wrists.slice(0, 5).map((w) => w[side][axis]).sort((a, b) => a - b)[
+        Math.min(5, wrists.length) >> 1
+      ];
+    return new THREE.Vector3(middle("x"), middle("y"), middle("z"));
+  });
+  if (start.some((s) => s.y > RAISED)) return clip; // already signing when filming began
+
+  const lasting = (test: (w: THREE.Vector3[]) => boolean) => {
+    const hits = wrists.map(test);
+    return hits.map((_, i) => hits.slice(i, i + STEADY).length === STEADY && hits.slice(i, i + STEADY).every(Boolean));
   };
-  const first = leaves(frames);
-  const fromEnd = leaves([...frames].reverse());
-  if (first < 0 || fromEnd < 0) return clip; // hardly any movement: keep everything
-  const last = frames.length - 1 - fromEnd;
-  if (last - first < 4) return clip;
-  const kept = frames.slice(Math.max(0, first - 2), last + 3);
+  const first = lasting((w) => w.some((p, n) => p.distanceTo(start[n]) > MOVED)).indexOf(true);
+  if (first < 0) return clip; // only the fingers moved, or nothing did: keep everything
+  // Last moment a hand was clearly away from rest. Sinking below the start counts as resting.
+  const away = lasting((w) =>
+    w.some((p, n) => p.distanceTo(start[n]) > RETURNED && p.y > start[n].y - MOVED),
+  );
+  const last = away.lastIndexOf(true) + STEADY - 1;
+  if (last < first) return clip;
+
+  const kept = frames.slice(Math.max(0, first - PADDING), last + 1 + PADDING);
   return { ...clip, frames: kept.map((f) => ({ ...f, t: f.t - kept[0].t })) };
 }
 
