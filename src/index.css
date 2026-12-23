@@ -59,6 +59,7 @@ button { padding: 0; border: 0; background: none; cursor: pointer; }
   border: 2px solid transparent;
   border-radius: 0.4rem;
   font-weight: 650;
+  text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
   transition: transform 120ms var(--ease), background-color 120ms, opacity 120ms;
@@ -159,16 +160,17 @@ details > :last-child { margin-bottom: 1rem; }
   color: var(--ink);
 }
 .brand { display: none; }
-.nav nav { display: flex; align-items: center; gap: 1rem; padding: 0.6rem var(--gap) calc(0.6rem + env(safe-area-inset-bottom)); }
+.nav nav { display: flex; align-items: center; gap: clamp(0.4rem, 2.6vw, 1rem); padding: 0.6rem var(--gap) calc(0.6rem + env(safe-area-inset-bottom)); }
 .nav nav a { display: grid; place-items: center; min-height: 3rem; font-weight: 650; text-align: center; text-decoration: none; }
 /* The switch takes the colour of the side it is on. */
-.toggle { display: grid; flex: 1; grid-template-columns: 1fr 1fr; border: 2px solid #fff; border-radius: 0.4rem; }
-.toggle a { padding-inline: 0.4rem; }
+.toggle { display: grid; flex: 1; grid-template-columns: 1fr auto; border: 2px solid #fff; border-radius: 0.4rem; }
+.toggle { min-width: 0; }
+.toggle a { padding-inline: 0.5rem; line-height: 1.15; }
 .toggle a:first-child[aria-current] { background: var(--sun); color: var(--navy); }
 .toggle a:last-child[aria-current] { background: var(--lagoon); color: var(--navy); }
-.nav nav .nav-record { display: flex; align-items: center; padding-inline: 0.2rem; white-space: pre; }
-@media (max-width: 359px) { .nav nav { gap: 0.5rem; } .nav nav a { font-size: 0.9rem; white-space: nowrap; } }
-.nav nav .nav-record[aria-current] { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 0.35em; }
+.nav nav .nav-link { display: flex; align-items: center; padding-inline: 0.2rem; white-space: pre; }
+@media (max-width: 419px) { .nav nav a { font-size: 0.95rem; } }
+.nav nav .nav-link[aria-current] { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 0.35em; }
 .nav-more { display: none; }
 
 /* ---------- The two directions ---------- */
@@ -264,6 +266,34 @@ details > :last-child { margin-bottom: 1rem; }
 .taught .is-seen { background: var(--ink); color: var(--field); }
 /* On a phone the camera needs this room. */
 .sign-list { display: none; }
+
+/* ---------- Learning ---------- */
+
+.pane-learn, .learn-loading { --field: #fff; }
+.learn-loading { display: grid; place-items: center; min-height: calc(100dvh - var(--nav)); background: var(--field); }
+/* Two tall halves, also on a phone: copying needs both pictures at a readable size. */
+.pane-learn { grid-template-rows: 46dvh auto 1fr; }
+.pane-learn .mirror { grid-template-columns: 1fr 1fr; }
+.pane-learn .signer-tile { position: relative; inset: auto; width: auto; max-width: none; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
+.pane-learn .pane-head { justify-content: space-between; padding-top: 0.25rem; }
+.courses { display: flex; flex-wrap: wrap; gap: 0 1.1rem; }
+.courses button { min-height: 2.75rem; border-block: 3px solid transparent; font-weight: 650; }
+.courses [aria-pressed="true"] { border-bottom-color: var(--ink); }
+.pane-learn .controls, .pane-learn .prompt { align-content: start; }
+.pane-learn .avatar-letter { display: none; } /* the lesson says it already */
+.pane-learn .row.is-actions .btn { flex: 1 1 auto; }
+.lesson { display: flex; align-items: center; gap: 1rem; }
+.lesson-name { font-size: clamp(3.75rem, 2.5rem + 5vw, 7rem); font-weight: 800; line-height: 0.95; letter-spacing: -0.03em; }
+.lesson:has(.is-word) { display: grid; gap: 0.5rem; }
+.lesson-name.is-word { font-size: clamp(2.25rem, 1.5rem + 3vw, 4rem); overflow-wrap: anywhere; }
+.lesson-tip { max-width: 34ch; font-size: 1.125rem; text-wrap: pretty; }
+/* Two lines are kept free, so the buttons stay where they are when the hint changes. */
+.lesson-status { display: flex; align-items: center; min-height: 3.6rem; padding: 0.4rem 0.9rem; border-radius: 0.4rem; background: var(--tint); font-weight: 650; line-height: 1.3; }
+.lesson-status.is-right { background: var(--sun); font-size: 1.5rem; font-weight: 800; }
+.lesson-list { display: grid; gap: 0.6rem; padding-top: 0.5rem; }
+.lesson-list .taught { max-height: none; }
+.taught [aria-current] { outline: 3px solid var(--ink); outline-offset: -3px; }
+.taught .is-learned { background: var(--sun); }
 
 /* ---------- The signer ---------- */
 
@@ -401,6 +431,13 @@ dialog { border: 0; color: var(--ink); }
   .studio { position: sticky; top: 0; height: calc(100dvh - var(--nav)); }
 }
 
+@media (max-width: 999px) {
+  .pane-learn .stage-title { font-size: 1.35rem; }
+  .pane-learn .stage-message { padding: 0.9rem; }
+  .pane-learn .stage-message .btn { min-height: 3rem; padding-inline: 0.9rem; font-size: 1.0625rem; }
+  .pane-learn .stage-message p:not(.stage-title) { font-size: 0.95rem; }
+}
+
 /* ---------- Large screens ---------- */
 
 @media (min-width: 1000px) {
@@ -411,25 +448,26 @@ dialog { border: 0; color: var(--ink); }
   .brand .hand { color: var(--sun); }
   .nav nav { gap: 2rem; padding: 0; }
   .nav nav a { min-height: 2.75rem; }
+  .toggle { grid-template-columns: 1fr 1fr; }
   .toggle a { padding-inline: 1.5rem; }
   .nav-more { display: inline; }
 
   /* People are tall, so each gets a tall picture: you, the signer, then the words. */
-  .pane-sign { grid-template: auto minmax(0, 1fr) / minmax(0, 1.5fr) minmax(23rem, 1fr); height: calc(100dvh - var(--nav)); min-height: 34rem; }
-  .pane-sign.has-signer { grid-template-columns: minmax(0, 2.1fr) minmax(22rem, 1fr); }
+  .pane-tall { grid-template: auto minmax(0, 1fr) / minmax(0, 1.5fr) minmax(23rem, 1fr); height: calc(100dvh - var(--nav)); min-height: 34rem; }
+  .pane-tall.has-signer { grid-template-columns: minmax(0, 2.1fr) minmax(22rem, 1fr); }
   .has-signer .mirror { grid-template-columns: 1.1fr 1fr; }
   .mirror { grid-row: 1 / -1; }
-  .pane-sign .pane-head { grid-column: 2; grid-row: 1; flex-wrap: wrap; padding-top: 1rem; }
-  .pane-sign .controls { grid-column: 2; grid-row: 2; align-content: start; min-height: 0; padding-bottom: 2rem; overflow-y: auto; }
+  .pane-tall .pane-head { grid-column: 2; grid-row: 1; flex-wrap: wrap; padding-top: 1rem; }
+  .pane-tall .controls { grid-column: 2; grid-row: 2; align-content: start; min-height: 0; padding-bottom: 2rem; overflow-y: auto; }
   /* The text takes the room that is left, and scrolls in it. */
-  .pane-sign .controls:has(> .sentence-box) { grid-template-rows: minmax(6rem, 1fr); }
-  .pane-sign .sentence-box { max-height: none; align-content: start; }
+  .pane-tall .controls:has(> .sentence-box) { grid-template-rows: minmax(6rem, 1fr); }
+  .pane-tall .sentence-box { max-height: none; align-content: start; }
   .sign-list { display: grid; gap: 0.6rem; margin-top: 0.75rem; }
   .sign-list h3 { margin: 0; font-size: 1.0625rem; font-weight: 650; }
   .sign-list .taught { max-height: 24dvh; }
-  .pane-sign .controls > .taught { max-height: none; }
-  .pane-sign .composer { display: grid; grid-template-columns: minmax(0, 1fr); }
-  .pane-sign .composer .btn { justify-self: start; }
+  .pane-tall .controls > .taught { max-height: none; }
+  .pane-tall .composer { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .pane-tall .composer .btn { justify-self: start; }
   .signer-tile { position: relative; inset: auto; width: auto; max-width: none; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
   .signer-tile .loader-label { font-size: 1.25rem; }
   .signer-tile .hand { width: 88px !important; }

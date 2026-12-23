@@ -1,11 +1,12 @@
 import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { HandLandmarker } from "@mediapipe/tasks-vision";
 import { useLiveCopy } from "../hooks/useLiveCopy";
 import { SAMPLES_PER_RECORDING, useSignRecognizer } from "../hooks/useSignRecognizer";
+import { drawHands } from "../lib/drawHands";
 import { cleanTranscript } from "../lib/gemma";
 import BigText from "./BigText";
 import SpeakButton from "./SpeakButton";
 import TeachSigns from "./TeachSigns";
+import { CameraMessage } from "./ui/CameraMessage";
 import { Bar, Hand, Loader } from "./ui/Hand";
 import { Icon } from "./ui/Icon";
 
@@ -107,34 +108,8 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
     const draw = () => {
       rafId = requestAnimationFrame(draw);
       ringRef.current?.style.setProperty("--hold", String(holdRef.current));
-      const canvas = canvasRef.current;
-      const video = videoRef.current;
-      if (!canvas || !video || video.videoWidth === 0) return;
-
-      // Match the canvas bitmap to the video's real pixels so lines line up exactly.
-      if (canvas.width !== video.videoWidth) canvas.width = video.videoWidth;
-      if (canvas.height !== video.videoHeight) canvas.height = video.videoHeight;
-
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.lineCap = "round";
-
-      // One skeleton per visible hand. Landmarks are normalized 0..1, so multiply by the
-      // canvas size. No mirroring math here: CSS flips video AND canvas together (see .camera).
-      for (const lm of landmarksRef.current) {
-        ctx.beginPath();
-        for (const { start, end } of HandLandmarker.HAND_CONNECTIONS) {
-          ctx.moveTo(lm[start].x * canvas.width, lm[start].y * canvas.height);
-          ctx.lineTo(lm[end].x * canvas.width, lm[end].y * canvas.height);
-        }
-        // A dark edge keeps the yellow readable on any skin tone and background.
-        ctx.lineWidth = 9;
-        ctx.strokeStyle = "#0e1b4d";
-        ctx.stroke();
-        ctx.lineWidth = 5;
-        ctx.strokeStyle = "#ffc933";
-        ctx.stroke();
+      if (canvasRef.current && videoRef.current) {
+        drawHands(canvasRef.current, videoRef.current, landmarksRef.current);
       }
     };
     draw();
@@ -152,7 +127,7 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
   const { recordingPhase, captured } = recognizer;
 
   return (
-    <section className={`pane pane-sign${showSigner ? " has-signer" : ""}`} aria-labelledby="sign-title">
+    <section className={`pane pane-sign pane-tall${showSigner ? " has-signer" : ""}`} aria-labelledby="sign-title">
       <div className="pane-head">
         <h2 id="sign-title" className="sr-only">Sign to text</h2>
         {(running || wide) && (
@@ -187,44 +162,7 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
         </video>
         <canvas ref={canvasRef} aria-hidden="true" />
 
-        {status === "off" && (
-          <div className="stage-message">
-            <p className="stage-title">Your camera is off</p>
-            <button type="button" className="btn is-main" onClick={recognizer.start}>
-              Turn on camera
-            </button>
-            <p>The video stays on this device.</p>
-          </div>
-        )}
-        {status === "starting" && (
-          <div className="stage-message">
-            <Loader label="Starting the camera" detail="Allow the camera if your browser asks." />
-          </div>
-        )}
-        {status === "loading" && (
-          <div className="stage-message is-over-video">
-            {progress < 1 ? (
-              <Loader label="Downloading hand tracking" value={progress} />
-            ) : (
-              <Loader label="Starting hand tracking" />
-            )}
-          </div>
-        )}
-        {(status === "no-camera" || status === "failed") && (
-          <div className="stage-message" role="alert">
-            <p className="stage-title">
-              {status === "failed" ? "Hand tracking could not run" : "SignBridge cannot see you"}
-            </p>
-            <p>
-              {status === "failed"
-                ? "Check your internet connection and try again. If it keeps failing, use another browser or device."
-                : "Allow the camera for this site in your browser settings, then try again."}
-            </p>
-            <button type="button" className="btn is-main" onClick={recognizer.start}>
-              Try again
-            </button>
-          </div>
-        )}
+        <CameraMessage status={status} progress={progress} onStart={recognizer.start} />
 
         {running && recordingPhase !== "idle" && (
           <div className="stage-count" role="status">

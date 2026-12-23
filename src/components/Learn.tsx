@@ -1,0 +1,422 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useHandCamera } from "../hooks/useHandCamera";
+import { spanOf, spanSeconds } from "../lib/avatar/sentence";
+import type { SignClip } from "../lib/avatar/signClip";
+import { drawHands } from "../lib/drawHands";
+import { checkHand, readShape } from "../lib/handCheck";
+import { ASL_READINGS } from "../lib/handReadings";
+import {
+  lessonKey,
+  loadCourses,
+  readLearned,
+  saveLearned,
+  shuffled,
+  type Course,
+  type CourseId,
+  type Lesson,
+} from "../lib/lessons";
+import type { Landmark } from "../types";
+import SignAvatar, { type SignItem } from "./SignAvatar";
+import { CameraMessage } from "./ui/CameraMessage";
+import { Bar, Loader } from "./ui/Hand";
+
+/** Seconds a sign must be held right before it counts. Long enough that passing through is not. */
+const HOLD_S = 0.8;
+/** A hint stays at least this long, or it flickers with every picture. */
+const HINT_MS = 700;
+/** Time to enjoy it before the next sign comes. */
+const NEXT_MS = 1800;
+const TEST_LENGTH = 10;
+
+const COURSE_KEY = "signbridge.course";
+function savedCourse(): string | null {
+  try {
+    return localStorage.getItem(COURSE_KEY);
+  } catch {
+    return null; // storage can be blocked
+  }
+}
+
+/** A test: signs asked one by one, without showing them first. */
+type Test = { questions: Lesson[]; at: number; /** Signed without help. */ right: string[] };
+
+export default function Learn() {
+  const [courses, setCourses] = useState<Course[] | null>(null);
+  const [courseId, setCourseId] = useState<CourseId>("asl-letters");
+  const [name, setName] = useState("");
+  const [learned, setLearned] = useState(readLearned);
+  const [test, setTest] = useState<Test | null>(null);
+  /** In a test: the answer was asked for. */
+  const [revealed, setRevealed] = useState(false);
+  /** The camera saw the sign being held right. */
+  const [passed, setPassed] = useState(false);
+  const [hint, setHint] = useState("");
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    let left = false;
+    void loadCourses().then((all) => {
+      if (left) return;
+      const has = (id: string | null) => all.find((c) => c.id === id && c.lessons.length > 0);
+      setCourses(all);
+      // USL first, as soon as there is something in it.
+      setCourseId((has(savedCourse()) ?? has("usl") ?? all.find((c) => c.id === "asl-letters")!).id);
+    });
+    return () => {
+      left = true;
+    };
+  }, []);
+
+  const course = courses?.find((c) => c.id === courseId) ?? null;
+  const lessons = useMemo(() => course?.lessons ?? [], [course]);
+  const isLearned = (lesson: Lesson) => learned.has(lessonKey(courseId, lesson));
+  const finished = test !== null && test.at >= test.questions.length;
+  const lesson: Lesson | null = test
+    ? (test.questions[test.at] ?? null)
+    : (lessons.find((l) => l.name === name) ?? lessons.find((l) => !isLearned(l)) ?? lessons[0] ?? null);
+  const checked = lesson?.kind === "letter" && lesson.checked;
+  const showing = lesson !== null && (!test || revealed);
+
+  /** Everything that belongs to one sign starts again with the next. */
+  const reset = () => {
+    setPassed(false);
+    setRevealed(false);
+    setHint("");
+    held.current = 0;
+  };
+  const go = (to: Lesson) => {
+    setTest(null);
+    setName(to.name);
+    reset();
+  };
+  const chooseCourse = (id: CourseId) => {
+    setCourseId(id);
+    setTest(null);
+    setName("");
+    reset();
+    try {
+      localStorage.setItem(COURSE_KEY, id);
+    } catch {
+      /* storage can be blocked; the choice then lasts until the page closes */
+    }
+  };
+  const markLearned = (which: Lesson) => {
+    const next = new Set(learned).add(lessonKey(courseId, which));
+    setLearned(next);
+    saveLearned(next);
+  };
+
+  const at = lesson ? lessons.findIndex((l) => l.name === lesson.name) : -1;
+  const following = lessons.length > 1 ? lessons[(at + 1) % lessons.length] : null;
+  const before = lessons.length > 1 ? lessons[(at - 1 + lessons.length) % lessons.length] : null;
+
+  const startTest = () => {
+    setTest({ questions: shuffled(lessons).slice(0, TEST_LENGTH), at: 0, right: [] });
+    reset();
+  };
+  const answer = (right: boolean) => {
+    if (!test || !lesson) return;
+    setTest({ ...test, at: test.at + 1, right: right ? [...test.right, lesson.name] : test.right });
+    reset();
+  };
+
+  // ---- The signer shows it ----
+  const [clip, setClip] = useState<{ name: string; clip: SignClip | null } | null>(null);
+  const load = lesson?.kind === "word" ? lesson.load : null;
+  const lessonName = lesson?.name ?? "";
+  useEffect(() => {
+    if (!load) return;
+    let left = false;
+    load()
+      .then((loaded) => !left && setClip({ name: lessonName, clip: loaded }))
+      .catch(() => !left && setClip({ name: lessonName, clip: null }));
+    return () => {
+      left = true;
+    };
+  }, [load, lessonName]);
+  const rate = slow ? 0.5 : 1;
+  const wordClip = clip?.name === lessonName ? clip.clip : null;
+  const item = useMemo((): SignItem | null => {
+    if (!showing || !lesson) return null;
+    if (lesson.kind === "letter") {
+      return { kind: "letter", char: lesson.name, seconds: (lesson.checked ? 1.2 : 2) / rate };
+    }
+    return wordClip && { kind: "sign", label: lesson.name, clip: wordClip };
+  }, [showing, lesson, wordClip, rate]);
+
+  // Movements are shown again and again; a still hand shape simply stays.
+  const [step, setStep] = useState(0);
+  const again = item?.kind === "sign"
+    ? spanSeconds(spanOf(null, item.clip, null), rate) + 1.5
+    : item?.kind === "letter" && !checked
+      ? item.seconds + 1.5
+      : 0;
+  useEffect(() => {
+    if (!again) return;
+    const timer = setInterval(() => setStep((n) => n + 1), again * 1000);
+    return () => clearInterval(timer);
+  }, [again, item]);
+
+  // ---- The camera checks it ----
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ringRef = useRef<HTMLDivElement | null>(null);
+  const held = useRef(0);
+  const hintAt = useRef(0);
+  const onHands = (hands: Landmark[][], video: HTMLVideoElement, seconds: number) => {
+    if (canvasRef.current) drawHands(canvasRef.current, video, hands);
+    if (!checked || passed || !lesson || finished) return;
+    // The raised hand signs; the other one may be resting in the picture.
+    const hand = [...hands].sort((a, b) => a[0].y - b[0].y)[0];
+    const check = hand && checkHand(readShape(hand, video.videoWidth / video.videoHeight), lesson.name, ASL_READINGS);
+    // One misread picture costs a little, not everything.
+    held.current = Math.max(0, held.current + (check?.ok ? seconds : -seconds * 1.5));
+    ringRef.current?.style.setProperty("--hold", String(Math.min(held.current / HOLD_S, 1)));
+    if (held.current >= HOLD_S) {
+      setPassed(true);
+      navigator.vibrate?.(40);
+      if (!test || !revealed) markLearned(lesson);
+      return;
+    }
+    const now = performance.now();
+    if (now - hintAt.current < HINT_MS) return;
+    hintAt.current = now;
+    const like = check?.looksLike ? `That looks like ${check.looksLike}. ` : "";
+    setHint(
+      !check
+        ? "Hold your hand up where the camera sees it."
+        : check.ok
+          ? "Hold it…"
+          : // In a test, saying which finger is wrong would give the answer away.
+            test && !revealed
+            ? like || "Not it yet."
+            : `${like}${check.hint ? `${check.hint}.` : "Nearly. Match her hand a little closer."}`,
+    );
+  };
+  const { videoRef, status, progress, start, stop } = useHandCamera(onHands);
+  const running = status === "ready";
+  useEffect(() => {
+    if (running) return;
+    canvasRef.current?.getContext("2d")?.clearRect(0, 0, 1e4, 1e4);
+    setHint("");
+  }, [running]);
+
+  // With both hands busy, nobody can press a button, so it goes on by itself.
+  const goOn = useRef(() => {});
+  goOn.current = () => {
+    if (test) answer(!revealed);
+    else {
+      const open = [...lessons.slice(at + 1), ...lessons.slice(0, at)].find((l) => !isLearned(l));
+      if (open) go(open);
+    }
+  };
+  useEffect(() => {
+    if (!passed) return;
+    const timer = setTimeout(() => goOn.current(), NEXT_MS);
+    return () => clearTimeout(timer);
+  }, [passed]);
+
+  const startOver = useCallback(() => {
+    setTest(null);
+    reset();
+  }, []);
+
+  if (!courses || !course) {
+    return (
+      <main className="learn-loading">
+        <Loader label="Opening the lessons" />
+      </main>
+    );
+  }
+
+  const count = lessons.filter(isLearned).length;
+  const unit = course.id === "asl-letters" ? "letters" : "words";
+  const missed = finished ? test.questions.filter((q) => !test.right.includes(q.name)) : [];
+
+  return (
+    <main className="pane pane-learn pane-tall has-signer">
+      <h1 className="sr-only">Learn to sign</h1>
+      <div className="mirror">
+        <div className="stage camera">
+          {/* muted + playsInline are required for autoplay on mobile browsers */}
+          <video ref={videoRef} muted playsInline aria-label="Your camera">
+            <track kind="captions" />
+          </video>
+          <canvas ref={canvasRef} aria-hidden="true" />
+          <CameraMessage status={status} progress={progress} onStart={start} />
+          {running && checked && !finished && (
+            <div className="readout">
+              <div className="readout-ring" ref={ringRef}>
+                <span>{passed ? "✓" : lesson.name}</span>
+              </div>
+            </div>
+          )}
+        </div>
+        {/* Shown as a mirror, like the camera beside it, so both pictures can match. */}
+        <section className="signer-tile" aria-label="The signer">
+          <SignAvatar item={item} step={step} rate={rate} mirror lively near />
+        </section>
+      </div>
+
+      <div className="pane-head">
+        <div className="courses" role="group" aria-label="What to learn">
+          {courses.map((c) => (
+            <button key={c.id} type="button" aria-pressed={c.id === courseId} onClick={() => chooseCourse(c.id)}>
+              {c.title}
+            </button>
+          ))}
+        </div>
+        {status !== "off" && (
+          <button type="button" className="btn is-quiet push" onClick={stop}>
+            Camera off
+          </button>
+        )}
+      </div>
+
+      <div className="controls">
+        {!lesson && !finished ? (
+          <div className="prompt">
+            <p className="sentence">No {course.title} yet</p>
+            <p>Every sign you record becomes a lesson here at once.</p>
+            <a className="btn" href="#record">Record a sign</a>
+            <button type="button" className="btn is-quiet" onClick={() => chooseCourse("asl-letters")}>
+              Practise ASL letters
+            </button>
+          </div>
+        ) : finished ? (
+          <div className="prompt" role="status">
+            <p className="sentence">
+              {test.right.length} of {test.questions.length} from memory
+            </p>
+            {missed.length > 0 ? (
+              <>
+                <p>Practise these again:</p>
+                <ul className="taught">
+                  {missed.map((l) => (
+                    <li key={l.name}>
+                      <button type="button" onClick={() => go(l)}><strong>{l.name}</strong></button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : (
+              <p>You knew every one.</p>
+            )}
+            <div className="row">
+              <button type="button" className="btn is-main" onClick={startTest}>Test me again</button>
+              <button type="button" className="btn is-outline" onClick={startOver}>Back to practice</button>
+            </div>
+          </div>
+        ) : lesson && (
+          <>
+            {test && (
+              <>
+                <p className="number">Sign {test.at + 1} of {test.questions.length}, from memory</p>
+                <Bar label="Test" value={test.at / test.questions.length} />
+              </>
+            )}
+            <div className="lesson">
+              <p className={`lesson-name${lesson.kind === "word" ? " is-word" : ""}`}>{lesson.name}</p>
+              <p className="lesson-tip">
+                {!showing
+                  ? "Sign it without looking."
+                  : lesson.kind === "letter"
+                    ? lesson.tip
+                    : "Watch her, then sign along until your pictures match."}
+              </p>
+            </div>
+            <p className={`lesson-status${passed ? " is-right" : ""}`} role="status">
+              {passed
+                ? "That’s it!"
+                : !checked
+                  ? test && !revealed
+                    ? "Then press Show me and compare."
+                    : "The camera cannot check movement yet, so compare for yourself."
+                  : running
+                    ? hint
+                    : "Turn on your camera and it tells you when you have it."}
+            </p>
+
+            {test ? (
+              <div className="row is-actions">
+                {revealed && !checked ? (
+                  <>
+                    <button type="button" className="btn is-main" onClick={() => answer(true)}>I had it right</button>
+                    <button type="button" className="btn is-outline" onClick={() => answer(false)}>Not yet</button>
+                  </>
+                ) : (
+                  <>
+                    {!revealed && (
+                      <button type="button" className="btn is-main" onClick={() => setRevealed(true)} disabled={passed}>
+                        Show me
+                      </button>
+                    )}
+                    <button type="button" className="btn is-outline" onClick={() => answer(false)} disabled={passed}>
+                      {revealed ? "Next" : "Skip"}
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="row is-actions">
+                {!checked && !isLearned(lesson) && (
+                  <button
+                    type="button"
+                    className="btn is-main"
+                    onClick={() => {
+                      markLearned(lesson);
+                      if (following) go(following);
+                    }}
+                  >
+                    I can sign this
+                  </button>
+                )}
+                {before && (
+                  <button type="button" className="btn is-outline" onClick={() => go(before)}>Back</button>
+                )}
+                {following && (
+                  <button type="button" className="btn is-outline" onClick={() => go(following)}>Next</button>
+                )}
+              </div>
+            )}
+            <div className="row is-tight">
+              {test ? (
+                <button type="button" className="btn is-quiet" onClick={startOver}>Stop the test</button>
+              ) : (
+                lessons.length > 1 && (
+                  <button type="button" className="btn is-quiet" onClick={startTest}>Test me</button>
+                )
+              )}
+              {!checked && showing && (
+                <button type="button" className="btn is-quiet" aria-pressed={slow} onClick={() => setSlow(!slow)}>
+                  {slow ? "Normal speed" : "Slower"}
+                </button>
+              )}
+            </div>
+
+            {!test && (
+              <div className="lesson-list">
+                <p className="number">{count} of {lessons.length} {unit} learned</p>
+                <Bar label="Learned" value={count / lessons.length} />
+                <ul className="taught">
+                  {lessons.map((l) => (
+                    <li key={l.name}>
+                      <button
+                        type="button"
+                        className={isLearned(l) ? "is-learned" : undefined}
+                        aria-current={l.name === lesson.name ? "true" : undefined}
+                        aria-label={`${l.name}${isLearned(l) ? ", learned" : ""}`}
+                        onClick={() => go(l)}
+                      >
+                        <strong>{l.name}</strong>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </main>
+  );
+}

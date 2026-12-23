@@ -36,6 +36,8 @@ type SignAvatarProps = {
   lively?: boolean;
   /** Someone is speaking to her. Only with `lively`. */
   listening?: boolean;
+  /** Show spelled letters from nearer, for someone who copies the hand. */
+  near?: boolean;
 };
 
 /** Frame rate while the avatar only breathes. Saves CPU for the hand tracking. */
@@ -45,6 +47,7 @@ const LIVELY_FPS = 32;
 
 /** Camera framing: view angle in degrees, and offset from the head in metres. */
 const CLOSE_UP = { angle: 19, x: -0.13, y: -0.05 }; // face and the spelling hand
+const NEAR = { angle: 13, x: -0.17, y: -0.11 }; // the spelling hand first, and most of the face
 const WIDE = { angle: 25, x: 0, y: -0.17 }; // both arms, down to the waist
 
 
@@ -56,13 +59,15 @@ const motionOf = (clip: SignClip): Motion => {
   return motion;
 };
 
-export default function SignAvatar({ item, step, rate, onSettled, upcoming = null, paused = false, mirror = false, lively = false, listening = false }: SignAvatarProps) {
+export default function SignAvatar({ item, step, rate, onSettled, upcoming = null, paused = false, mirror = false, lively = false, listening = false, near = false }: SignAvatarProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const signerRef = useRef<Signer | null>(null);
   // Signs use both arms. Keep the last framing at rest, so the view does not wander.
   const wideRef = useRef(false);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const nearRef = useRef(near);
+  nearRef.current = near;
   const mirrorRef = useRef(mirror);
   mirrorRef.current = mirror;
   if (item) wideRef.current = item.kind !== "letter";
@@ -116,7 +121,7 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
       const camera = new THREE.PerspectiveCamera(CLOSE_UP.angle, 1, 0.1, 20);
       const view = { ...CLOSE_UP };
       const aimCamera = (blend: number) => {
-        const goal = wideRef.current ? WIDE : CLOSE_UP;
+        const goal = wideRef.current ? WIDE : nearRef.current ? NEAR : CLOSE_UP;
         view.angle += (goal.angle - view.angle) * blend;
         view.x += (goal.x - view.x) * blend;
         view.y += (goal.y - view.y) * blend;
