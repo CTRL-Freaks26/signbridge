@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
-import { aslAlphabet, isSignable } from '../lib/aslAlphabet';
+import { isSignable } from '../lib/aslAlphabet';
 import { formatLocally } from '../lib/gemma';
 import type { SignClip } from '../lib/avatar/signClip';
 import { spanOf, spanSeconds, type Span } from '../lib/avatar/sentence';
@@ -11,6 +11,9 @@ import {
   type SignLanguage,
 } from '../lib/avatar/signLibrary';
 import type { SignItem } from './SignAvatar';
+import { Bar, Hand, Loader } from './ui/Hand';
+import { Icon } from './ui/Icon';
+import { Sheet } from './ui/Sheet';
 
 // Loaded only when there is something to sign: the 3D library and avatar are large, and
 // people who only use sign-to-text should not download them.
@@ -24,8 +27,12 @@ const letterDuration = (char: string, base: number, raising: boolean): number =>
   return base;
 };
 
-/** Slider value at which recorded signs play at their natural speed. */
+/** Milliseconds per letter at which recorded signs play at their natural speed. */
 const NORMAL_SPEED = 700;
+const SPEEDS = [0.5, 0.75, 1, 1.5, 2];
+
+/** Things people say first, and a way to see the signer without typing. */
+const PHRASES = ['Hello', 'Thank you', 'What is your name?', 'I need help'];
 
 /** A word of the sentence: signed if a recording exists, spelled if not. */
 type Word = { text: string; clip: SignClip | null };
@@ -80,7 +87,7 @@ const SpeechToSign: React.FC = () => {
 
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState('');
-  const [speechStatus, setSpeechStatus] = useState('Click the mic to speak.');
+  const [speechStatus, setSpeechStatus] = useState('');
   const [processedText, setProcessedText] = useState('');
   const [language, setLanguage] = useState('en-US');
   const [manualInput, setManualInput] = useState('');
@@ -88,12 +95,14 @@ const SpeechToSign: React.FC = () => {
   // Playback state
   const [playbackIndex, setPlaybackIndex] = useState(-1);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [playbackSpeed, setPlaybackSpeed] = useState(NORMAL_SPEED);
+  const [signRate, setSignRate] = useState(1);
+  const playbackSpeed = NORMAL_SPEED / signRate;
   const [signLanguage, setSignLanguage] = useState<SignLanguage>('asl');
   const [words, setWords] = useState<Word[]>([]);
 
-  // Letters whose illustration is missing; their tile shows the letter instead.
-  const [missingImages, setMissingImages] = useState<ReadonlySet<string>>(new Set());
+  // The signer is a large download, so it starts only when someone is about to use it.
+  const [wanted, setWanted] = useState(false);
+  const [settings, setSettings] = useState(false);
   // Playback waits for the avatar, or the first letters would pass while it downloads.
   const [avatarSettled, setAvatarSettled] = useState(false);
 
@@ -147,7 +156,6 @@ const SpeechToSign: React.FC = () => {
 
   const current = playbackIndex >= 0 ? steps[playbackIndex] : undefined;
   const following = steps.slice(playbackIndex + 1).find((s) => s.kind === 'sign');
-  const signRate = NORMAL_SPEED / playbackSpeed;
   const stepMs = !current
     ? 0
     : current.kind === 'sign'
@@ -162,6 +170,7 @@ const SpeechToSign: React.FC = () => {
   // Typed and spoken text is already spelled and spaced, so it is formatted locally: waiting
   // for Gemma (up to 10 s) would leave the signer standing still.
   const showResult = (text: string) => {
+    setWanted(true);
     setProcessedText(text);
     setPlaybackIndex(-1);
     // The same text again changes nothing above, so start it from here.
@@ -195,8 +204,12 @@ const SpeechToSign: React.FC = () => {
       shouldProcessSpeechRef.current = false;
       setSpeechStatus(
         event.error === 'network'
-          ? 'Speech recognition needs a network connection. You can type text below instead.'
-          : `Speech recognition error: ${event.error}. You can type text below instead.`,
+          ? 'Listening needs an internet connection. Type your sentence instead.'
+          : event.error === 'not-allowed'
+            ? 'The microphone is blocked. Allow it in your browser settings, or type instead.'
+            : event.error === 'no-speech'
+              ? 'No speech was heard. Press the microphone and try again.'
+              : 'Listening stopped unexpectedly. Try again, or type instead.',
       );
       setIsListening(false);
     };
@@ -209,6 +222,8 @@ const SpeechToSign: React.FC = () => {
     };
 
     return () => {
+      shouldProcessSpeechRef.current = false;
+      recognition.onend = recognition.onerror = recognition.onresult = null;
       recognition.stop();
       recognitionRef.current = null;
     };
@@ -221,7 +236,6 @@ const SpeechToSign: React.FC = () => {
   const toggleListening = async () => {
     const recognition = recognitionRef.current;
     if (isListening) {
-      shouldProcessSpeechRef.current = true;
       recognition?.stop();
       setIsListening(false);
     } else {
@@ -232,22 +246,25 @@ const SpeechToSign: React.FC = () => {
       processedTextRef.current = '';
       setPlaybackIndex(-1);
       setIsPlaying(false);
-      setSpeechStatus('Listening...');
-      shouldProcessSpeechRef.current = false;
+      setSpeechStatus('');
+      setWanted(true);
+      // Phones stop listening by themselves after a pause. Sign what was said then too.
+      shouldProcessSpeechRef.current = true;
       try {
         recognition.start();
         setIsListening(true);
-      } catch (error) {
-        setSpeechStatus(
-          error instanceof Error ? error.message : 'Could not start speech recognition.',
-        );
+      } catch {
+        shouldProcessSpeechRef.current = false;
+        setSpeechStatus('The microphone could not start. Try again, or type instead.');
       }
     }
   };
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    showResult(formatLocally(manualInput));
+    // On a phone the keyboard would cover the signer.
+    (document.activeElement as HTMLElement | null)?.blur();
+    say(manualInput);
   };
 
   // 2. Playback Logic: show one step, wait for its duration, move to the next.
@@ -264,152 +281,174 @@ const SpeechToSign: React.FC = () => {
     return () => clearTimeout(timer);
   }, [isPlaying, avatarSettled, playbackIndex, stepMs, steps.length]);
 
-  // 3. Rendering Helper
-  const renderCards = () =>
-    spelled.map(({ word, letters, start }) => (
-      <div key={start} className="speech-word">
-        {word.clip && (
-          <div className={`speech-card is-sign${playbackIndex === start ? ' is-highlighted' : ''}`}>
-            {word.text}
-          </div>
-        )}
-        {letters.map((char, i) => (
-          <div
-            key={i}
-            className={`speech-card${playbackIndex === start + i ? ' is-highlighted' : ''}${missingImages.has(char) ? ' is-placeholder' : ''}`}
-          >
-            <img
-              src={aslAlphabet[char]}
-              alt={`ASL sign for ${char}`}
-              className="speech-card-image"
-              onError={() => setMissingImages((prev) => new Set(prev).add(char))}
-            />
-            <span className="speech-card-placeholder" aria-hidden="true">{char}</span>
-          </div>
-        ))}
-      </div>
-    ));
+  const playFrom = (start: number) => {
+    setPlaybackIndex(start);
+    setIsPlaying(true);
+  };
+
+  const say = (text: string) => {
+    setSpeechStatus('');
+    showResult(formatLocally(text));
+  };
+
+  const showsSigner = wanted || avatarSettled;
+  const done = playbackIndex < 0 ? 0 : (playbackIndex + 1) / Math.max(steps.length, 1);
 
   return (
-    <section className="panel speech-panel" aria-labelledby="speech-title">
-      {!isSupported && (
-        <div className="speech-alert" role="alert">
-          Your browser does not support Speech Recognition. Please use Chrome or Edge, or use the manual input below.
-        </div>
-      )}
-
-      <div className="speech-controls">
-        <div className="speech-control-group">
-          <h2 id="speech-title">Speech to Sign</h2>
-          <div className="speech-control-row">
-            <select 
-              value={language} 
-              onChange={(e) => setLanguage(e.target.value)}
-              aria-label="Spoken language"
-            >
-              <option value="en-US">English (US)</option>
-              <option value="en-GB">English (UK)</option>
-              <option value="sw">Swahili</option>
-            </select>
-            <button 
-              onClick={toggleListening}
-              type="button"
-              aria-label={isListening ? "Stop listening" : "Start listening"}
-              className={isListening ? 'danger' : ''}
-            >
-              {isListening ? '🛑 Stop Listening' : '🎤 Start Listening'}
-            </button>
-          </div>
-          <div className="speech-control-row">
-            <select
-              value={signLanguage}
-              onChange={(e) => setSignLanguage(e.target.value as SignLanguage)}
-              aria-label="Sign language"
-            >
-              {Object.entries(LANGUAGE_NAMES).map(([id, name]) => (
-                <option key={id} value={id}>{name}</option>
-              ))}
-            </select>
-            <a href="#record">Record a sign</a>
-          </div>
-          {signLanguage === 'usl' && (
-            <p className="muted">Words without a recorded USL sign are spelled with ASL letters for now.</p>
-          )}
-          <p className="muted speech-status" role="status">
-            {isListening && transcript ? `${speechStatus} ${transcript}` : speechStatus}
-          </p>
-        </div>
-
-        <div className="speech-control-group">
-          <h3>Manual Input</h3>
-          <form onSubmit={handleManualSubmit} className="speech-control-row">
-            <input 
-              type="text" 
-              value={manualInput}
-              onChange={(e) => setManualInput(e.target.value)}
-              placeholder="Type text here..."
-              aria-label="Manual text input"
-            />
-            <button type="submit">
-              Convert
-            </button>
-          </form>
-        </div>
+    <section className="pane pane-speech" aria-labelledby="speech-title">
+      <div className="pane-head">
+        <h2 id="speech-title">Speech to sign</h2>
+        <button type="button" className="btn is-quiet" onClick={() => setSettings(true)}>
+          <Icon name="settings" />
+          {signLanguage.toUpperCase()}
+          <span className="sr-only"> language settings</span>
+        </button>
       </div>
 
-      {/* Stays mounted once loaded, so the next sentence starts immediately. */}
-      {(processedText || avatarSettled) && (
-        <Suspense fallback={<div className="avatar muted" role="status">Loading the signer…</div>}>
-          <SignAvatar
-            item={item}
-            step={playbackIndex}
-            rate={signRate}
-            upcoming={following?.clip}
-            onSettled={() => setAvatarSettled(true)}
-          />
-        </Suspense>
-      )}
-
-      {/* Playback Controls */}
-      {processedText && (
-        <>
-          <div className="speech-playback">
-            <button 
-              onClick={() => { setPlaybackIndex(-1); setIsPlaying(true); }}
-              aria-label="Replay"
-            >
-              🔄 Replay
-            </button>
-            <button 
-              onClick={() => setIsPlaying(!isPlaying)}
-              aria-label={isPlaying ? "Pause playback" : "Play playback"}
-            >
-              {isPlaying ? '⏸ Pause' : '▶ Play'}
-            </button>
-          </div>
-          
-          <div className="speech-speed">
-            <label htmlFor="playback-speed">Playback speed</label>
-            <input 
-              id="playback-speed"
-              type="range" min="300" max="1500" step="100" 
-              value={playbackSpeed} 
-              onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
-              aria-label="Adjust playback speed"
+      <div className="stage signer-stage">
+        {/* Stays mounted once loaded, so the next sentence starts immediately. */}
+        {showsSigner ? (
+          <Suspense fallback={<div className="avatar"><Loader label="Downloading the signer" value={0} /></div>}>
+            <SignAvatar
+              item={item}
+              step={playbackIndex}
+              rate={signRate}
+              upcoming={following?.clip}
+              onSettled={() => setAvatarSettled(true)}
             />
-            <span className="muted">{playbackSpeed} ms per letter</span>
-          </div>
-
-          <div className="speech-output">
-            <h3>Readable text</h3>
-            <p className="speech-readable-text">{processedText}</p>
-            <h3>Signs and letters</h3>
-            <div className="speech-cards" aria-label="Signs and fingerspelled letters">
-              {renderCards()}
+          </Suspense>
+        ) : (
+          <div className="stage-message">
+            <p className="stage-title">Say it or type it, and watch it signed</p>
+            <div className="phrases">
+              {PHRASES.map((phrase) => (
+                <button key={phrase} type="button" className="btn is-outline" onClick={() => say(phrase)}>
+                  {phrase}
+                </button>
+              ))}
             </div>
+            <p>The 3D signer is an 11&nbsp;MB download.</p>
           </div>
-        </>
-      )}
+        )}
+      </div>
+
+      <div className="controls">
+        {isListening ? (
+          <p className={`sentence${transcript ? '' : ' is-empty'}`} aria-live="polite">
+            {transcript || 'Listening…'}
+          </p>
+        ) : processedText ? (
+          <>
+            <Bar label="Signed so far" value={done} />
+            <div className="caption" role="group" aria-label={processedText}>
+              {spelled.map(({ word, letters, start }) => {
+                const last = start + Math.max(letters.length, 1) - 1;
+                const active = playbackIndex >= start && playbackIndex <= last;
+                return (
+                  <button
+                    key={start}
+                    type="button"
+                    className={`caption-word${active ? ' is-active' : ''}${word.clip ? ' is-sign' : ''}`}
+                    onClick={() => playFrom(start)}
+                    aria-label={`Sign from “${word.text}”`}
+                  >
+                    {word.clip
+                      ? word.text
+                      : letters.map((char, i) => (
+                          <span key={i} className={playbackIndex === start + i ? 'is-now' : undefined}>
+                            {char}
+                          </span>
+                        ))}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="row is-tight">
+              <button type="button" className="btn is-quiet" onClick={() => setIsPlaying(!isPlaying)}>
+                <Icon name={isPlaying ? 'pause' : 'play'} />
+                {isPlaying ? 'Pause' : 'Play'}
+              </button>
+              <button type="button" className="btn is-quiet" onClick={() => playFrom(-1)}>
+                <Icon name="replay" />
+                Replay
+              </button>
+              <label className="speed push">
+                <span>Speed</span>
+                <select
+                  value={signRate}
+                  onChange={(e) => setSignRate(Number(e.target.value))}
+                >
+                  {SPEEDS.map((n) => (
+                    <option key={n} value={n}>{n}×</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </>
+        ) : null}
+
+        {speechStatus && <p className="notice" role="alert">{speechStatus}</p>}
+
+        {isListening ? (
+          <button type="button" className="btn is-main is-listening" onClick={toggleListening}>
+            <Hand size={28} />
+            Stop and sign it
+          </button>
+        ) : (
+          <form onSubmit={handleManualSubmit} className="composer">
+            <label className="field">
+              <span className="sr-only">Sentence to sign</span>
+              <input
+                type="text"
+                value={manualInput}
+                onChange={(e) => setManualInput(e.target.value)}
+                onFocus={() => setSpeechStatus('')}
+                placeholder="Type a sentence…"
+                autoComplete="off"
+                enterKeyHint="go"
+                name="sentence"
+              />
+            </label>
+            {(manualInput.trim() || !isSupported) && (
+              <button type="submit" className="btn is-main" disabled={!manualInput.trim()}>
+                Sign it
+              </button>
+            )}
+            {isSupported && (
+              <button type="button" className="btn is-main is-mic" onClick={toggleListening} aria-label="Speak a sentence">
+                <Icon name="mic" />
+              </button>
+            )}
+          </form>
+        )}
+        {!isSupported && (
+          <p className="hint">This browser cannot listen. To speak instead of typing, open SignBridge in Chrome.</p>
+        )}
+      </div>
+
+      <Sheet open={settings} onClose={() => setSettings(false)} title="Languages">
+        <label className="field">
+          The signer uses
+          <select value={signLanguage} onChange={(e) => setSignLanguage(e.target.value as SignLanguage)}>
+            {Object.entries(LANGUAGE_NAMES).map(([id, name]) => (
+              <option key={id} value={id}>{name}</option>
+            ))}
+          </select>
+        </label>
+        <p className="hint">
+          Words without a recorded sign are spelled letter by letter
+          {signLanguage === 'usl' ? ', with ASL letters for now' : ''}.{' '}
+          <a href="#record">Record a sign</a>
+        </p>
+        <label className="field">
+          You speak
+          <select value={language} onChange={(e) => setLanguage(e.target.value)}>
+            <option value="en-US">English (US)</option>
+            <option value="en-GB">English (UK)</option>
+            <option value="sw">Swahili</option>
+          </select>
+        </label>
+      </Sheet>
     </section>
   );
 };

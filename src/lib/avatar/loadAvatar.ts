@@ -1,9 +1,11 @@
 import type { Color, Material, Mesh, ShaderMaterial } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import type { OnProgress } from "../download";
 import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
 
 /** Any VRM 1.0 file with finger bones works here. Licence notes: public/avatar/README.md. */
 const AVATAR_URL = `${import.meta.env.BASE_URL}avatar/signer.vrm`;
+const AVATAR_BYTES = 10_776_032;
 
 /**
  * Eyebrows are grammar in sign languages, but a fringe hides them when they go up. Cartoons draw
@@ -58,10 +60,12 @@ function thicken(mesh: Mesh, times: number): void {
   geometry.setAttribute("position", position);
 }
 
-export async function loadAvatar(): Promise<VRM> {
+export async function loadAvatar(onProgress: OnProgress = () => {}): Promise<VRM> {
   const loader = new GLTFLoader();
   loader.register((parser) => new VRMLoaderPlugin(parser));
-  const gltf = await loader.loadAsync(AVATAR_URL);
+  const gltf = await loader.loadAsync(AVATAR_URL, (e) =>
+    onProgress(Math.min(e.loaded / AVATAR_BYTES, 1)),
+  );
   const vrm = gltf.userData.vrm as VRM | undefined;
   if (!vrm) throw new Error("The avatar file is not a VRM model.");
 

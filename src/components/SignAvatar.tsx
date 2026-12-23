@@ -8,6 +8,7 @@ import { spanOf, type Span } from "../lib/avatar/sentence";
 import { toMotion, type LivePose, type Motion } from "../lib/avatar/signMotion";
 import { PictureQuality } from "../lib/avatar/pictureQuality";
 import type { SignClip } from "../lib/avatar/signClip";
+import { Loader } from "./ui/Hand";
 
 /** What to do: a letter (or a space, which relaxes the hand), a recorded sign, or copy someone live. */
 export type SignItem =
@@ -57,6 +58,7 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
   pausedRef.current = paused;
   if (item) wideRef.current = item.kind !== "letter";
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  const [progress, setProgress] = useState(0);
 
   // ---- Scene: created once ----
   useEffect(() => {
@@ -72,7 +74,7 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
         renderer.dispose();
         renderer.domElement.remove();
       };
-      const vrm = await loadAvatar();
+      const vrm = await loadAvatar((part) => !disposed && setProgress(Math.round(part * 100) / 100));
       if (disposed) {
         VRMUtils.deepDispose(vrm.scene);
         return;
@@ -102,7 +104,9 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
         view.angle += (goal.angle - view.angle) * blend;
         view.x += (goal.x - view.x) * blend;
         view.y += (goal.y - view.y) * blend;
-        camera.fov = view.angle;
+        // The angle is vertical. On a stage taller than wide, open it so the arms still fit.
+        const half = Math.tan((view.angle * Math.PI) / 360) / Math.min(camera.aspect, 1);
+        camera.fov = (Math.atan(half) * 360) / Math.PI;
         camera.position.set(view.x, head.y + view.y, 2);
         camera.lookAt(view.x, head.y + view.y, 0);
         camera.updateProjectionMatrix();
@@ -114,7 +118,7 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
         if (!w || !h) return;
         renderer.setSize(w, h, false);
         camera.aspect = w / h;
-        camera.updateProjectionMatrix();
+        aimCamera(0);
       };
       const resizeObserver = new ResizeObserver(resize);
       resizeObserver.observe(host);
@@ -206,9 +210,17 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
 
   return (
     <div className={`avatar${mirror ? " is-mirror" : ""}`} ref={hostRef}>
-      {status === "loading" && <p role="status">Loading the signer…</p>}
+      {status === "loading" &&
+        (progress < 1 ? (
+          <Loader label="Downloading the signer" value={progress} />
+        ) : (
+          <Loader label="Getting the signer ready" />
+        ))}
       {status === "failed" && (
-        <p role="status">The 3D signer cannot run on this device. Use the letters below.</p>
+        <p className="avatar-failed" role="status">
+          The 3D signer cannot run on this device.
+          {!mirror && " Follow the highlighted letters instead."}
+        </p>
       )}
       {status === "ready" && caption && (
         <span

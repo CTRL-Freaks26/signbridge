@@ -1,92 +1,88 @@
-import React, { useState, useEffect } from 'react';
+import { useEffect, useState } from "react";
+import { Icon } from "./ui/Icon";
+import { Sheet } from "./ui/Sheet";
 
-interface SpeakButtonProps {
-  text: string;
-}
+/** Some in-app browsers on phones have no speech at all. */
+const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
 
-const SpeakButton: React.FC<SpeakButtonProps> = ({ text }) => {
-  const [isSpeaking, setIsSpeaking] = useState(false);
-  const [voiceIndex, setVoiceIndex] = useState(0);
-  const [rate, setRate] = useState(1);
+export default function SpeakButton({ text }: { text: string }) {
+  const [speaking, setSpeaking] = useState(false);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
+  /** Empty: let the device choose. The first voice in the list can be any language. */
+  const [voiceName, setVoiceName] = useState("");
+  const [rate, setRate] = useState(1);
+  const [settings, setSettings] = useState(false);
 
   useEffect(() => {
-    const loadVoices = () => {
-      setVoices(window.speechSynthesis.getVoices());
+    if (!synth) return;
+    const load = () => setVoices(synth.getVoices());
+    load();
+    // Chrome fills the list later.
+    synth.addEventListener?.("voiceschanged", load);
+    return () => {
+      synth.removeEventListener?.("voiceschanged", load);
+      synth.cancel();
     };
-    
-    loadVoices();
-    // voiceschanged event is necessary because getVoices() is async in Chrome
-    window.speechSynthesis.onvoiceschanged = loadVoices;
   }, []);
 
-  const handleSpeak = () => {
-    if (isSpeaking) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
+  if (!synth) return null;
+
+  const speak = () => {
+    if (speaking) {
+      synth.cancel();
+      setSpeaking(false);
       return;
     }
-
-    if (!text) return;
-
     const utterance = new SpeechSynthesisUtterance(text);
-    utterance.voice = voices[voiceIndex];
+    const voice = voices.find((v) => v.name === voiceName);
+    if (voice) utterance.voice = voice;
+    utterance.lang = voice?.lang ?? "en";
     utterance.rate = rate;
-    
-    utterance.onend = () => setIsSpeaking(false);
-    utterance.onerror = () => setIsSpeaking(false);
-
-    setIsSpeaking(true);
-    window.speechSynthesis.speak(utterance);
+    utterance.onend = utterance.onerror = () => setSpeaking(false);
+    setSpeaking(true);
+    synth.speak(utterance);
   };
 
   return (
-    <div className="flex flex-col gap-4 p-4 border rounded-lg bg-gray-50 max-w-sm">
-      <div className="flex flex-col gap-2">
-        <label htmlFor="voice-select" className="text-sm font-medium">Voice</label>
-        <select 
-          id="voice-select"
-          className="p-2 border rounded bg-white"
-          value={voiceIndex}
-          onChange={(e) => setVoiceIndex(Number(e.target.value))}
-        >
-          {voices.map((voice, index) => (
-            <option key={voice.name} value={index}>
-              {voice.name} ({voice.lang})
-            </option>
-          ))}
-        </select>
-      </div>
-
-      <div className="flex flex-col gap-2">
-        <label htmlFor="speed-slider" className="text-sm font-medium">
-          Speed: {rate}x
-        </label>
-        <input 
-          id="speed-slider"
-          type="range" 
-          min="0.5" 
-          max="2" 
-          step="0.1" 
-          value={rate} 
-          onChange={(e) => setRate(Number(e.target.value))}
-          className="w-full h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer"
-        />
-      </div>
-
-      <button
-        onClick={handleSpeak}
-        disabled={!text}
-        aria-label={isSpeaking ? "Stop speaking" : "Speak text aloud"}
-        className={`py-3 px-6 rounded-full font-bold text-white transition-colors ${
-          !text ? 'bg-gray-400 cursor-not-allowed' : 
-          isSpeaking ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'
-        }`}
-      >
-        {isSpeaking ? 'Stop' : 'Speak'}
+    <>
+      <button type="button" className="btn is-main" onClick={speak} disabled={!speaking && !text.trim()}>
+        <Icon name={speaking ? "stop" : "speak"} />
+        {speaking ? "Stop" : "Speak"}
       </button>
-    </div>
+      <button
+        type="button"
+        className="btn is-quiet is-icon"
+        onClick={() => setSettings(true)}
+        aria-label="Voice settings"
+      >
+        <Icon name="settings" />
+      </button>
+      <Sheet open={settings} onClose={() => setSettings(false)} title="Voice settings">
+        <label className="field">
+          Voice
+          <select value={voiceName} onChange={(e) => setVoiceName(e.target.value)}>
+            <option value="">Device default</option>
+            {voices.map((v) => (
+              <option key={v.voiceURI} value={v.name}>
+                {v.name} ({v.lang})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>
+            Speed <span className="number">{rate}×</span>
+          </span>
+          <input
+            type="range"
+            min="0.5"
+            max="2"
+            step="0.1"
+            value={rate}
+            onChange={(e) => setRate(Number(e.target.value))}
+          />
+        </label>
+      </Sheet>
+    </>
   );
-};
-
-export default SpeakButton;
+}

@@ -13,7 +13,7 @@ License: MIT.
 
 ## Features
 
-- **Sign → Text/Speech.** The camera recognises signs you have trained. **Clean up with AI** asks Gemma to fix spacing and spelling. **Speak** reads the sentence aloud with the browser's text-to-speech.
+- **Sign → Text/Speech.** The camera recognises signs you have trained. **Fix spelling** asks Gemma to fix spacing and spelling. **Speak** reads the sentence aloud with the browser's text-to-speech, and the full-screen button shows it large, also turned around for someone sitting opposite.
 - **Speech → Sign.** Type text or dictate it; a 3D avatar performs recorded ASL or USL signs, and fingerspells every other word (see below).
 - **Fails open.** If the API key is missing, the model errors, or the call takes longer than 10 seconds, a local spacing and sentence-case formatter is used instead, so the app never blocks.
 
@@ -23,6 +23,15 @@ License: MIT.
 - MediaPipe hand landmarks and a small in-browser KNN classifier
 - Google Generative Language API (`generateContent`) for Gemma
 - Vercel for static hosting of the Vite build
+
+## Design
+
+- One colour per screen, from the Deaf flag: yellow to sign, turquoise for the signer, navy for the
+  recorder. A screen sets `--field` and `--ink` in `src/index.css`; buttons and bars follow.
+- `src/components/ui/Hand.tsx` is the logo and every loader: it counts progress on its fingers, with
+  the ASL shapes for 1 to 5. Give it a `value` when the progress is known.
+- Text is set in Atkinson Hyperlegible Next, served with the app.
+- Phones show one direction at a time (`#sign`, `#speech`, `#record`); from 1000 px both are side by side.
 
 ## Setup
 
@@ -64,16 +73,16 @@ curl -L -o public/hand_landmarker.task \
 
 ## How to train signs
 
-1. Start the app and allow camera access.
-2. Type a label (e.g. `A`) in the Training box and press **Record 30 samples**.
+1. Start the app and press **Turn on camera**.
+2. Press **Teach a sign** (later: **Teach**), type a label (e.g. `A`) and press **Record**.
 3. After a 1.5 s "get ready" pause, hold the sign steady in view. About 30 frames are captured
    over roughly one second.
 4. Repeat 2-3 times per sign, moving your hand slightly (closer, further, small tilts) for a
    sturdier model. Samples add up under the same label.
-5. Sign normally: when a sign is held for ~10 frames with >60% confidence, its label is added
+5. Press **Done** and sign normally. The ring around the letter fills while you hold a sign: when a sign is held for ~10 frames with >60% confidence, its label is added
    to the transcript. To type a double letter ("LL"), take your hand out of view or show a
    different sign in between.
-6. Press **Clean up with AI** to turn the transcript into a sentence.
+6. Press **Fix spelling** to turn the transcript into a sentence.
 
 Up to **two hands** are tracked. Train a sign with the same hands in view that you will use when
 signing: a one-handed sign is recorded with one hand visible, a two-handed sign with both (their
@@ -82,11 +91,10 @@ are computed on the unmirrored image.
 
 ## Speech to sign
 
-Type text under **Manual Input** and press **Convert**, or use a supported browser's speech
-recognition and press **Stop Listening** when finished. The result is displayed as normalized,
-sentence-cased text and a 3D avatar fingerspells it, with the current letter highlighted below. This formatting does not infer meaning, fix
-recognition mistakes, or translate English grammar into ASL grammar. Letter illustrations can be
-added under `public/asl/`; until then, letter tiles display as text.
+Type a sentence and press **Sign it**, or press the microphone and speak. A 3D avatar signs it, and
+the word and letter being signed are highlighted in the sentence below; press a word to play from
+there. This does not infer meaning, fix recognition mistakes, or translate English grammar into ASL
+grammar.
 
 ### The signing avatar
 
@@ -96,7 +104,7 @@ added under `public/asl/`; until then, letter tiles display as text.
   one (such as Ugandan Sign Language) is a new pose file.
 - `public/avatar/signer.vrm`: the character, with its own licence (see `public/avatar/README.md`).
 - The 3D code and the 10 MB character load only when there is something to sign. The
-  picture is only made less sharp when that really makes it smoother; without WebGL the cards still work.
+  picture is only made less sharp when that really makes it smoother; without WebGL the highlighted letters still work.
 
 ### Recording real signs
 
@@ -120,7 +128,7 @@ two signs is left out, and the avatar carries its speed from one sign into the n
 
 ### Sharing a dataset
 
-- **Export JSON** downloads `samples.json`; **Import JSON** merges a file into your data.
+- **Export** downloads `samples.json`; **Import** merges a file into your data.
 - To ship a dataset with the app, put the file at `public/samples.json`. It is loaded on first run
   only (when localStorage has no saved samples). Samples are otherwise persisted in localStorage.
 

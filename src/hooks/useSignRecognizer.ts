@@ -26,7 +26,7 @@ const HAND_GONE_FRAMES = 5;
  */
 const LABEL_CHANGE_FRAMES = 3;
 
-const SAMPLES_PER_RECORDING = 30;
+export const SAMPLES_PER_RECORDING = 30;
 /** Minimum gap between captured frames, so 30 samples span about one second. */
 const MIN_CAPTURE_GAP_MS = 30;
 /** Pause between pressing "Record" and the first capture, so you can get your hand in place. */
@@ -36,8 +36,11 @@ const RECORDING_TIMEOUT_MS = 6000;
 
 // v2: features grew from 63 (one hand) to 129 (two hands). Old v1 samples are incompatible.
 const STORAGE_KEY = "signbridge.samples.v2";
+/** The text so far survives a visit to the recorder, which needs the camera for itself. */
+const TRANSCRIPT_KEY = "signbridge.transcript";
 
-export type RecognizerStatus = "loading" | "ready" | "no-camera";
+/** "off" until someone turns the camera on; "starting" waits for the camera and permission. */
+export type RecognizerStatus = "off" | "starting" | "loading" | "ready" | "no-camera" | "failed";
 export type RecordingPhase = "idle" | "get-ready" | "recording";
 
 // ---------------------------------------------------------------------------
@@ -91,15 +94,41 @@ type ActiveRecording = {
   resolve: (count: number) => void;
 };
 
-export function useSignRecognizer() {
+function savedTranscript(): string {
+  try {
+    return sessionStorage.getItem(TRANSCRIPT_KEY) ?? "";
+  } catch {
+    return ""; // storage can be blocked
+  }
+}
+
+/** `typing`: false while someone teaches signs, so trying a sign out does not write text. */
+export function useSignRecognizer({ typing }: { typing: boolean }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   /** Latest raw landmarks, one array per visible hand. The UI draws skeletons from this without re-rendering. */
   const landmarksRef = useRef<Landmark[][]>([]);
 
-  const [status, setStatus] = useState<RecognizerStatus>("loading");
+  const [status, setStatus] = useState<RecognizerStatus>("off");
+  /** Raised to start, or to try again; 0 is off. */
+  const [attempt, setAttempt] = useState(0);
+  /** Download of the hand model, 0..1. At 1 it still has to start. */
+  const [progress, setProgress] = useState(0);
+  /** Pictures captured in the current training recording. */
+  const [captured, setCaptured] = useState(0);
+  /** How long the current sign has been held, 0..1 of what it takes to type it. Drawn per frame. */
+  const holdRef = useRef(0);
+  const typingRef = useRef(typing);
+  typingRef.current = typing;
   const [error, setError] = useState<string | null>(null);
   const [currentPrediction, setCurrentPrediction] = useState<Prediction | null>(null);
-  const [transcript, setTranscript] = useState("");
+  const [transcript, setTranscript] = useState(savedTranscript);
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(TRANSCRIPT_KEY, transcript);
+    } catch {
+      /* storage can be blocked; the text is then only kept on this screen */
+    }
+  }, [transcript]);
   const [samplesPerLabel, setSamplesPerLabel] = useState<Record<string, number>>({});
   const [recordingPhase, setRecordingPhase] = useState<RecordingPhase>("idle");
 
@@ -157,6 +186,14 @@ export function useSignRecognizer() {
 
   // ---- Camera + MediaPipe + the requestAnimationFrame detection loop ----
   useEffect(() => {
+    setError(null);
+    setProgress(0);
+    if (attempt === 0) {
+      setStatus("off");
+      return;
+    }
+    setStatus("starting");
+    const abort = new AbortController();
     let cancelled = false;
     let rafId = 0;
     let stream: MediaStream | null = null;
@@ -188,6 +225,8 @@ export function useSignRecognizer() {
       // Whole-word labels ("HELLO") get a trailing space so words do not run together.
       const text = label.length === 1 ? label : `${label} `;
       setTranscript((t) => t + text);
+      // The signer looks at the other person, not at the screen: let them feel it.
+      navigator.vibrate?.(30);
     };
 
     /** Training capture: runs instead of recognition while a recording is active. */
@@ -198,6 +237,7 @@ export function useSignRecognizer() {
       if (features && now - rec.lastCaptureAt >= MIN_CAPTURE_GAP_MS) {
         rec.captured.push({ label: rec.label, features });
         rec.lastCaptureAt = now;
+        setCaptured(rec.captured.length);
       }
 
       const done = rec.captured.length >= SAMPLES_PER_RECORDING;
@@ -216,6 +256,7 @@ export function useSignRecognizer() {
       if (!features) {
         candidate = null;
         changeCandidate = null;
+        holdRef.current = 0;
         handMissingFrames++;
         // Only after several missing frames do we believe the hand really left,
         // which re-arms the last letter so "LL" can be typed.
@@ -233,6 +274,7 @@ export function useSignRecognizer() {
       // so a wobble to "unsure" and back to the same sign must not type it twice.
       if (!prediction || prediction.confidence <= MIN_CONFIDENCE) {
         candidate = null;
+        holdRef.current = 0;
         return;
       }
 
@@ -257,10 +299,14 @@ export function useSignRecognizer() {
         candidate?.label === prediction.label
           ? { label: prediction.label, frames: candidate.frames + 1 }
           : { label: prediction.label, frames: 1 };
+      holdRef.current =
+        candidate.label === lastCommitted ? 1 : Math.min(candidate.frames / STABLE_FRAMES, 1);
 
       // ---- Commit exactly once per "hold" ----
       // `lastCommitted` makes a held sign type one letter, not one every 10 frames.
-      if (candidate.frames >= STABLE_FRAMES && candidate.label !== lastCommitted) {
+      // While teaching nothing is typed, and nothing counts as typed.
+      const held = candidate.frames >= STABLE_FRAMES && candidate.label !== lastCommitted;
+      if (held && typingRef.current) {
         commit(candidate.label);
         lastCommitted = candidate.label;
         changeCandidate = null;
@@ -272,13 +318,28 @@ export function useSignRecognizer() {
       rafId = requestAnimationFrame(loop);
       const video = videoRef.current;
       if (!video || !landmarker || video.readyState < 2) return;
+      // On a phone the other direction may be on screen. Save the battery until we are back.
+      if (video.checkVisibility?.() === false) return;
+      if (video.paused) void video.play().catch(() => undefined);
 
       // rAF can fire faster than the camera delivers frames; skip duplicates.
       if (video.currentTime === lastVideoTime) return;
       lastVideoTime = video.currentTime;
 
       const now = performance.now();
-      const result = landmarker.detectForVideo(video, now);
+      let result;
+      try {
+        result = landmarker.detectForVideo(video, now);
+      } catch (err) {
+        // Without working graphics every picture fails. Say so instead of waiting forever.
+        console.warn("SignBridge: hand tracking stopped.", err);
+        cancelAnimationFrame(rafId);
+        recordingRef.current?.resolve(0);
+        recordingRef.current = null;
+        setRecordingPhase("idle");
+        setStatus("failed");
+        return;
+      }
       const hands = result.landmarks.map((landmarks, i) => ({
         landmarks: landmarks as Landmark[],
         // handedness[i][0] is the top guess for hand i. Note MediaPipe assumes a mirrored
@@ -293,6 +354,7 @@ export function useSignRecognizer() {
       if (rec) {
         // While training, never type into the transcript.
         candidate = null;
+        holdRef.current = 0;
         handleRecording(rec, features, now);
       } else {
         handleRecognition(features);
@@ -324,12 +386,17 @@ export function useSignRecognizer() {
       }
 
       // 2. Hand model
+      setStatus("loading");
       try {
-        landmarker = await createHandLandmarker();
+        landmarker = await createHandLandmarker(
+          (part) => !cancelled && setProgress(part),
+          abort.signal,
+        );
       } catch (err) {
         if (!cancelled) {
-          setStatus("loading");
-          setError(`Could not load the hand-tracking model: ${err instanceof Error ? err.message : err}`);
+          console.warn("SignBridge: hand tracking could not start.", err);
+          setStatus("failed");
+          setError(err instanceof Error ? err.message : String(err));
         }
         return;
       }
@@ -345,7 +412,11 @@ export function useSignRecognizer() {
     // Cleanup on unmount: stop the loop, release the camera (turns the light off), free wasm memory.
     return () => {
       cancelled = true;
+      abort.abort();
       cancelAnimationFrame(rafId);
+      landmarksRef.current = [];
+      holdRef.current = 0;
+      setCurrentPrediction(null);
       stream?.getTracks().forEach((t) => t.stop());
       landmarker?.close();
       const video = videoRef.current;
@@ -353,8 +424,24 @@ export function useSignRecognizer() {
       // A recording interrupted by unmount would leave its promise hanging.
       recordingRef.current?.resolve(0);
       recordingRef.current = null;
+      setRecordingPhase("idle");
     };
-  }, [setSamples]);
+  }, [setSamples, attempt]);
+
+  const start = useCallback(() => setAttempt((n) => n + 1), []);
+  const stop = useCallback(() => setAttempt(0), []);
+
+  // Someone who allowed the camera before does not want to press the button every time.
+  useEffect(() => {
+    let left = false;
+    navigator.permissions
+      ?.query({ name: "camera" as PermissionName })
+      .then((p) => !left && p.state === "granted" && setAttempt((n) => n || 1))
+      .catch(() => undefined); // some browsers do not know this permission
+    return () => {
+      left = true;
+    };
+  }, []);
 
   // ---- Public actions ----
 
@@ -368,6 +455,7 @@ export function useSignRecognizer() {
     return new Promise((resolve) => {
       const startedAt = performance.now() + GET_READY_MS;
       recordingRef.current = { label: clean, startedAt, lastCaptureAt: 0, captured: [], resolve };
+      setCaptured(0);
       setRecordingPhase("get-ready");
     });
   }, []);
@@ -394,6 +482,11 @@ export function useSignRecognizer() {
   return {
     videoRef,
     status,
+    progress,
+    start,
+    stop,
+    captured,
+    holdRef,
     currentPrediction,
     transcript,
     samplesPerLabel,

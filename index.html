@@ -2,12 +2,30 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#ffc933" />
+    <meta name="description" content="Turn signs into text and speech, and speech into signs, in your browser." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>SignBridge</title>
+    <style>
+      /* Shown until the app itself has loaded. */
+      html { background: #ffc933; color: #0e1b4d; }
+      .splash { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; }
+      .splash svg { width: 96px; animation: splash 1.2s ease-in-out infinite alternate; }
+      @keyframes splash { from { opacity: 0.35; } }
+      @media (prefers-reduced-motion: reduce) { .splash svg { animation: none; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="splash" role="status" aria-label="Loading SignBridge">
+        <svg viewBox="0 0 100 116" aria-hidden="true">
+          <path d="M36 84 12 60M36 60l-3-38M51 58V12M66 60l2-41M80 66l6-30" stroke="currentColor" stroke-width="12.5" stroke-linecap="round" />
+          <path fill="currentColor" d="M30 62q0-6 6-6h44q7 0 7 7v24q0 25-27 25-15 0-22-11L29 86z" />
+        </svg>
+      </div>
+    </div>
+    <noscript>SignBridge needs JavaScript to read and show signs.</noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

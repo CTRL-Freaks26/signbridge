@@ -5,6 +5,7 @@
  * laptop and the sign is lost; this way a slow laptop only takes longer, with equal quality.
  * The video never leaves the browser and is not stored: only the points are kept.
  */
+import type { OnProgress } from "../download";
 import { getFrameReader, round } from "./frameReader";
 import { neutralFace } from "./face";
 import type { ClipFrame, SignClip, SignLanguage } from "./signClip";
@@ -43,8 +44,9 @@ export async function trackVideo(
   word: string,
   language: SignLanguage,
   onProgress: (fraction: number) => void,
+  onDownload?: OnProgress,
 ): Promise<{ clip: SignClip; filmed: number }> {
-  const reader = await getFrameReader();
+  const reader = await getFrameReader(onDownload);
   const video = document.createElement("video");
   video.muted = true;
   video.playsInline = true;

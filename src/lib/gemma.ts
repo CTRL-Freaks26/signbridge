@@ -129,7 +129,7 @@ async function generate(instruction: string, input: string, fallback: string): P
   }
 }
 
-/** Fix spacing and spelling from the sign recognizer. Matches CleanTranscript in types.ts. */
+/** Fix spacing and spelling from the sign recognizer. */
 export function cleanTranscript(raw: string): Promise<string> {
   return generate(CLEAN_INSTRUCTION, raw, formatLocally(raw));
 }

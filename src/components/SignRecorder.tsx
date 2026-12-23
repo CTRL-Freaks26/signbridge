@@ -13,6 +13,8 @@ import {
 } from "../lib/avatar/signLibrary";
 
 import { nextWord, WORD_LIST } from "../lib/avatar/wordList";
+import { Bar, Hand, Loader } from "./ui/Hand";
+import { Icon } from "./ui/Icon";
 
 const SignAvatar = lazy(() => import("./SignAvatar"));
 
@@ -65,6 +67,11 @@ export default function SignRecorder() {
   const [seconds, setSeconds] = useState(5);
   const [phase, setPhase] = useState<Phase>({ name: "ready" });
   const [message, setMessage] = useState("");
+  /** The sign just deleted, until the next message, so a slip can be undone. */
+  const [deleted, setDeleted] = useState<SignClip | null>(null);
+  useEffect(() => setDeleted(null), [phase, word]);
+  /** Download of the trackers, 0..1. */
+  const [trackers, setTrackers] = useState(0);
   const [saved, setSaved] = useState<SignClip[]>([]);
   // Raising this number makes the avatar perform the sign again.
   const [replay, setReplay] = useState(0);
@@ -91,7 +98,7 @@ export default function SignRecorder() {
         import("../lib/avatar/frameReader"),
         import("../lib/avatar/signMotion"),
       ]);
-      const reader = await getFrameReader();
+      const reader = await getFrameReader((part) => !stopped && setTrackers(Math.round(part * 100) / 100));
       const motion = new LiveMotion();
       let last = performance.now();
       let shown = "";
@@ -183,7 +190,7 @@ export default function SignRecorder() {
       const { trackVideo } = await import("../lib/avatar/trackVideo");
       const { clip, filmed } = await trackVideo(video, word.trim(), language, (done) => {
         if (mounted.current) setPhase({ name: "tracking", percent: Math.round(done * 100) });
-      });
+      }, (part) => mounted.current && setTrackers(Math.round(part * 100) / 100));
       if (!mounted.current) return;
       setMessage(summary(clip, filmed));
       setPhase({ name: "review", clip: interlockRef.current ? { ...clip, interlock: true } : clip });
@@ -250,12 +257,12 @@ export default function SignRecorder() {
   const keep = async (clip: SignClip) => {
     try {
       await saveSign(clip);
-      setMessage(`Saved "${clip.word}" in this browser.`);
+      setMessage(`Kept “${clip.word}” in this browser.`);
       const next = listing ? nextWord(clip.word, new Set([...recorded, signKey(clip.word)])) : null;
       setWord(next ?? "");
       if (listing && !next) {
         setListing(false);
-        setMessage("The word list is finished! Press Download all to put the signs in the app.");
+        setMessage("The word list is finished. Press Download all to put the signs in the app.");
       }
       setPhase({ name: "ready" });
       refresh();
@@ -265,12 +272,33 @@ export default function SignRecorder() {
   };
 
   const remove = async (clip: SignClip) => {
-    if (!window.confirm(`Delete "${clip.word}" from this browser?`)) return;
-    await deleteSign(clip.language, clip.word).catch(() => setMessage("Could not delete the sign."));
+    try {
+      await deleteSign(clip.language, clip.word);
+      setMessage(`Deleted “${clip.word}”.`);
+      setDeleted(clip);
+    } catch {
+      setMessage("The sign could not be deleted. Reload the page and try again.");
+    }
+    refresh();
+  };
+
+  const undoDelete = async () => {
+    if (!deleted) return;
+    try {
+      await saveSign(deleted);
+      setMessage(`“${deleted.word}” is back.`);
+      setDeleted(null);
+    } catch {
+      setMessage("The sign could not be restored.");
+    }
     refresh();
   };
 
   const busy = phase.name !== "ready";
+  // On a phone the button may be scrolled below the picture that matters now.
+  useEffect(() => {
+    if (busy) window.scrollTo({ top: 0, behavior: "smooth" });
+  }, [busy, phase.name === "review"]);
   const reviewed = phase.name === "review" ? phase.clip : null;
   const reviewItem = useMemo<SignItem | null>(
     () => reviewed && { kind: "sign", label: reviewed.word, clip: reviewed },
@@ -280,71 +308,231 @@ export default function SignRecorder() {
   const named = signKey(word) !== "";
   const exists = recorded.has(signKey(word));
 
+  const loadingTrackers = copying && seen === null;
+
   return (
-    <div className="app">
-      <header>
-        <h1>Record a sign</h1>
-        <p className="tagline">
-          Perform one sign and the avatar learns it. <a href="#">Back to SignBridge</a>
-        </p>
-      </header>
-
-      <main className="sign-layout">
-        <section className="panel" aria-label="Camera">
-          <div className="camera camera-wide">
-            <video ref={videoRef} muted playsInline aria-label="Webcam preview">
-              <track kind="captions" />
-            </video>
-            {camera !== "ready" && (
-              <div className="camera-overlay" role="status">
-                {camera === "starting"
-                  ? "Starting the camera..."
-                  : "No camera available. Allow camera access and reload, or use a video file."}
-              </div>
-            )}
-            {phase.name === "countdown" && (
-              <div className="camera-count" role="status">{phase.left}</div>
-            )}
-            {phase.name === "starting" && (
-              <div className="camera-live" role="status">Wait…</div>
-            )}
-            {phase.name === "filming" && (
-              <div className="camera-live" role="status">● Sign now ({phase.left})</div>
-            )}
-          </div>
-
-          {copying && (
-            <ul className="seen" aria-label="What the camera sees">
-              {seen === null ? (
-                <li>Starting movement tracking…</li>
-              ) : (
-                (["face", "body", "left", "right"] as const).map((part) => (
-                  <li key={part} className={seen[part] ? "is-seen" : ""}>
-                    {seen[part] ? "✓" : "✗"} {{ face: "Face", body: "Shoulders", left: "Left hand", right: "Right hand" }[part]}
-                  </li>
-                ))
-              )}
-            </ul>
+    <main className="recorder" data-phase={phase.name}>
+      <div className="studio" data-main={reviewed ? "avatar" : "camera"}>
+        <section className="tile tile-camera camera" aria-label="Camera">
+          <video ref={videoRef} muted playsInline aria-label="Your camera">
+            <track kind="captions" />
+          </video>
+          {camera === "starting" && (
+            <div className="stage-message">
+              <Loader label="Starting the camera" detail="Allow the camera if your browser asks." />
+            </div>
           )}
+          {camera === "none" && (
+            <div className="stage-message" role="alert">
+              <p className="stage-title">SignBridge cannot see you</p>
+              <p>Allow the camera for this site and reload, or use a video file.</p>
+            </div>
+          )}
+          {phase.name === "countdown" && (
+            <div className="stage-message is-over-video" role="status" aria-label={`${phase.left}`}>
+              <Hand value={phase.left / COUNTDOWN} size="clamp(130px, 34vmin, 260px)" />
+              <p className="stage-title">Get ready</p>
+            </div>
+          )}
+          {phase.name === "starting" && (
+            <div className="stage-message is-over-video">
+              <Loader label="Starting to film" />
+            </div>
+          )}
+          {phase.name === "filming" && (
+            <div className="filming" role="status">
+              <p>
+                Sign now <span className="number">{phase.left}</span>
+              </p>
+              <div className="filming-time" style={{ animationDuration: `${seconds}s` }} />
+            </div>
+          )}
+          {phase.name === "tracking" && (
+            <div className="stage-message is-over-video">
+              {trackers > 0 && trackers < 1 ? (
+                <Loader label="Downloading movement tracking" value={trackers} />
+              ) : (
+                <Loader
+                  label="Reading your movement"
+                  detail="This can take up to a minute."
+                  value={phase.percent / 100}
+                  size={120}
+                />
+              )}
+            </div>
+          )}
+          {copying && phase.name === "ready" && (
+            <div className="seen-box">
+              {loadingTrackers ? (
+                <div className="seen-loading">
+                  <Hand value={trackers < 1 ? trackers : undefined} size={26} />
+                  <span>
+                    {trackers < 1 ? (
+                      <>Downloading movement tracking <span className="number">{Math.round(trackers * 100)}%</span></>
+                    ) : (
+                      "Starting movement tracking…"
+                    )}
+                  </span>
+                </div>
+              ) : (
+                <ul className="seen" aria-label="What the camera sees">
+                  {(["face", "body", "left", "right"] as const).map((part) => (
+                    <li key={part} className={seen?.[part] ? "is-seen" : ""}>
+                      <Icon name={seen?.[part] ? "check" : "close"} />
+                      {{ face: "Face", body: "Shoulders", left: "Left hand", right: "Right hand" }[part]}
+                      <span className="sr-only">{seen?.[part] ? " visible" : " not visible"}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </section>
 
-          <div className="word-list">
-            <p>
-              <strong>Word list:</strong> {listDone} of {WORD_LIST.length} recorded in{" "}
-              {language.toUpperCase()}
-            </p>
-            {listing && <p className="word-now">Sign: <strong>{word || "…"}</strong></p>}
-            <div className="row">
+        <section className="tile tile-avatar" aria-label="Avatar">
+          <Suspense fallback={<div className="avatar"><Loader label="Downloading the signer" value={0} /></div>}>
+            <SignAvatar
+              item={avatarItem}
+              step={replay}
+              rate={1}
+              paused={phase.name === "tracking"}
+              mirror // like the camera preview, live and in review, so sides never swap
+            />
+          </Suspense>
+        </section>
+      </div>
+
+      <div className="desk">
+        {reviewed ? (
+          <section className="review" aria-labelledby="review-title">
+            <h1 id="review-title">{reviewed.word}</h1>
+            <p>Would a signer understand this? It is shown like a mirror, to match your camera.</p>
+            <div className="row is-actions">
+              <button type="button" className="btn is-main" onClick={() => keep(reviewed)}>
+                <Icon name="check" />
+                Keep
+              </button>
+              <button type="button" className="btn is-outline" onClick={() => setPhase({ name: "ready" })}>
+                Redo
+              </button>
+            </div>
+            <div className="row is-tight">
+              <button type="button" className="btn is-quiet" onClick={() => setReplay((n) => n + 1)}>
+                <Icon name="replay" />
+                Play again
+              </button>
+              <button
+                type="button"
+                className="btn is-quiet"
+                onClick={() => download(reviewed, signFileName(reviewed))}
+              >
+                Download
+              </button>
+            </div>
+          </section>
+        ) : (
+          <form className="record-form" onSubmit={record}>
+            <h1 className="sr-only">Record a sign</h1>
+            <label className="field is-big">
+              {listing ? "Now sign" : "What will you sign?"}
+              <input
+                value={word}
+                onChange={(e) => setWord(e.target.value)}
+                placeholder="thank you…"
+                autoComplete="off"
+                enterKeyHint="done"
+                name="word"
+                disabled={busy}
+              />
+            </label>
+            <div className="field-pair">
+              <label className="field">
+                Sign language
+                <select
+                  value={language}
+                  onChange={(e) => {
+                    setLanguage(e.target.value as SignLanguage);
+                    setListing(false); // each language has its own progress
+                  }}
+                  disabled={busy}
+                >
+                  {Object.entries(LANGUAGE_NAMES).map(([id, name]) => (
+                    <option key={id} value={id}>{name}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                Film for
+                <select value={seconds} onChange={(e) => setSeconds(Number(e.target.value))} disabled={busy}>
+                  {LENGTHS.map((n) => (
+                    <option key={n} value={n}>{n} seconds</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <div className="row is-actions record-bar">
+              <button
+                ref={recordButton}
+                type="submit"
+                className="btn is-main is-record"
+                disabled={busy || !named || camera !== "ready"}
+              >
+                {phase.name === "ready" ? (exists ? "Record again" : "Record") : phase.name === "tracking" ? "Reading…" : "Filming…"}
+              </button>
+              <label className={`btn is-outline${busy || !named ? " is-disabled" : ""}`}>
+                Use a video
+                <input
+                  type="file"
+                  accept="video/*"
+                  className="sr-only"
+                  disabled={busy || !named}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    setMessage("");
+                    if (file) void track(file);
+                  }}
+                />
+              </label>
+            </div>
+            {exists && phase.name === "ready" && (
+              <p className="hint">You already have this sign. Keeping a new one replaces it.</p>
+            )}
+          </form>
+        )}
+
+        <p className="notice" role="status">
+          {message}
+          {deleted && (
+            <button type="button" className="btn is-link" onClick={undoDelete}>
+              Undo
+            </button>
+          )}
+        </p>
+
+        {!reviewed && (
+          <section className="word-list" aria-labelledby="list-title">
+            <div className="word-list-head">
+              <h2 id="list-title">Word list</h2>
+              <p className="number">
+                {listDone} of {WORD_LIST.length} in {language.toUpperCase()}
+              </p>
+            </div>
+            <Bar label="Words recorded" value={listDone / WORD_LIST.length} />
+            <div className="row is-tight">
               {listing ? (
                 <>
                   <button
                     type="button"
+                    className="btn is-outline"
                     disabled={busy}
                     onClick={() => setWord(nextWord(word, recorded) ?? word)}
                   >
-                    Skip
+                    Skip this word
                   </button>
                   <button
                     type="button"
+                    className="btn is-quiet"
                     disabled={busy}
                     onClick={() => {
                       setListing(false);
@@ -357,6 +545,7 @@ export default function SignRecorder() {
               ) : (
                 <button
                   type="button"
+                  className="btn is-outline"
                   disabled={busy || listDone === WORD_LIST.length}
                   onClick={() => {
                     setListing(true);
@@ -382,7 +571,8 @@ export default function SignRecorder() {
                         disabled={busy}
                         onClick={() => setWord(w)}
                       >
-                        {done ? "✓ " : ""}{w}
+                        {done && <Icon name="check" />}
+                        {w}
                         {done && <span className="sr-only"> (recorded)</span>}
                       </button>
                     </li>
@@ -390,184 +580,103 @@ export default function SignRecorder() {
                 })}
               </ul>
             </details>
-          </div>
+          </section>
+        )}
 
-          <form onSubmit={record}>
-            <div className="row">
-              <select
-                value={language}
-                onChange={(e) => {
-                  setLanguage(e.target.value as SignLanguage);
-                  setListing(false); // each language has its own progress
-                }}
-                disabled={busy}
-                aria-label="Sign language"
-              >
-                {Object.entries(LANGUAGE_NAMES).map(([id, name]) => (
-                  <option key={id} value={id}>{name}</option>
-                ))}
-              </select>
-              <input
-                value={word}
-                onChange={(e) => setWord(e.target.value)}
-                placeholder="Word or phrase, e.g. thank you"
-                aria-label="Word or phrase"
-                autoComplete="off"
-                disabled={busy}
-              />
-              <select
-                value={seconds}
-                onChange={(e) => setSeconds(Number(e.target.value))}
-                disabled={busy}
-                aria-label="Recording length"
-              >
-                {LENGTHS.map((n) => (
-                  <option key={n} value={n}>{n} seconds</option>
-                ))}
-              </select>
-            </div>
-            <div className="row">
-              <button ref={recordButton} type="submit" disabled={busy || !named || camera !== "ready"}>
-                Record
-              </button>
-              <label className={`button${busy || !named ? " is-disabled" : ""}`}>
-                Use a video file
-                <input
-                  type="file"
-                  accept="video/*"
-                  className="sr-only"
-                  disabled={busy || !named}
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = "";
-                    setMessage("");
-                    if (file) void track(file);
-                  }}
-                />
-              </label>
-            </div>
-          </form>
-          {exists && phase.name === "ready" && (
-            <p className="muted">You already have this sign. Keeping a new one replaces it.</p>
-          )}
-          <p role="status">{message}</p>
-          <ul className="muted tips">
+        <details>
+          <summary>How to film a clear sign</summary>
+          <ul className="tips">
             <li>Show your head, your shoulders and both hands, with light in front of you.</li>
             <li>Start with a neutral face, then use your face as you normally would when signing.</li>
             <li>Start with your hands resting. Waiting before and after the sign is cut off.</li>
-            <li>The video stays on this computer and is thrown away. Only movement points are kept.</li>
+            <li>The video stays on this device and is thrown away. Only movement points are kept.</li>
           </ul>
-        </section>
+        </details>
 
-        <section className="panel" aria-labelledby="review-title">
-          <h2 id="review-title">
-            {phase.name === "review" ? `Check "${phase.clip.word}"` : "Avatar"}
-          </h2>
-          <Suspense fallback={<div className="avatar muted" role="status">Loading the signer…</div>}>
-            <SignAvatar
-              item={avatarItem}
-              step={replay}
-              rate={1}
-              paused={phase.name === "tracking"}
-              mirror // like the camera preview, live and in review, so sides never swap
+        <details open={reviewed ? true : undefined}>
+          <summary>Avatar options</summary>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={reviewed ? (reviewed.interlock ?? false) : interlock}
+              disabled={phase.name === "tracking"}
+              onChange={(e) => {
+                const on = e.target.checked;
+                setInterlock(on);
+                // In review the avatar performs the sign again with the change.
+                if (reviewed) setPhase({ name: "review", clip: { ...reviewed, interlock: on } });
+              }}
             />
-          </Suspense>
-          {phase.name !== "tracking" && (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={reviewed ? (reviewed.interlock ?? false) : interlock}
-                onChange={(e) => {
-                  const on = e.target.checked;
-                  setInterlock(on);
-                  // In review the avatar performs the sign again with the change.
-                  if (reviewed) setPhase({ name: "review", clip: { ...reviewed, interlock: on } });
-                }}
-              />
-              Weave my fingers together when my hands meet
-            </label>
-          )}
-          {phase.name === "tracking" && (
+            Weave my fingers together when my hands meet
+          </label>
+          {!reviewed && (
             <>
-              <p role="status">Reading the movement… This can take up to a minute.</p>
-              <div
-                className="bar"
-                role="progressbar"
-                aria-label="Reading the movement"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={phase.percent}
-              >
-                <div className="bar-fill" style={{ width: `${phase.percent}%` }} />
-              </div>
-            </>
-          )}
-          {phase.name === "review" ? (
-            <>
-              <p>Would a signer understand this?</p>
-              <p className="muted">
-                Shown like a mirror, so it matches your camera. In SignBridge the avatar faces the
-                viewer, as a real signer would.
+              <label className="check">
+                <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
+                Copy me live
+              </label>
+              <p className="hint">
+                {live
+                  ? `Works like a mirror. If an arm drops, the camera has lost that hand.${speed ? ` Reading ${speed} pictures per second.` : ""}`
+                  : "After recording, the avatar performs your sign."}
               </p>
-              <div className="row">
-                <button type="button" onClick={() => setReplay((n) => n + 1)}>Play again</button>
-                <button type="button" onClick={() => keep(phase.clip)}>Keep</button>
-                <button type="button" onClick={() => download(phase.clip, signFileName(phase.clip))}>Download</button>
-                <button type="button" className="danger" onClick={() => setPhase({ name: "ready" })}>
-                  Redo
-                </button>
-              </div>
             </>
-          ) : (
-            phase.name !== "tracking" && (
-              <>
-                <label className="check">
-                  <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} />
-                  Copy me live
-                </label>
-                <p className="muted">
-                  {live
-                    ? `Works like a mirror. If an arm drops, the camera has lost that hand.${speed ? ` Reading ${speed} pictures per second.` : ""}`
-                    : "After recording, the avatar performs your sign here."}
-                </p>
-              </>
-            )
           )}
+        </details>
 
-          <h3>Saved in this browser</h3>
+        <section className="saved" aria-labelledby="saved-title">
+          <div className="word-list-head">
+            <h2 id="saved-title">Your signs</h2>
+            {saved.length > 0 && (
+              <button
+                type="button"
+                className="btn is-quiet"
+                disabled={ofLanguage.length === 0}
+                onClick={() => download({ signs: ofLanguage }, `signbridge-${language}.json`)}
+              >
+                {`Download all ${language.toUpperCase()} (${ofLanguage.length})`}
+              </button>
+            )}
+          </div>
           {saved.length === 0 ? (
-            <p className="muted">No signs yet.</p>
+            <p className="hint">Signs you keep are saved in this browser and listed here.</p>
           ) : (
-            <>
-            <button
-              type="button"
-              disabled={ofLanguage.length === 0}
-              onClick={() => download({ signs: ofLanguage }, `signbridge-${language}.json`)}
-            >
-              Download all {language.toUpperCase()} signs ({ofLanguage.length})
-            </button>
             <ul className="saved-signs">
               {saved.map((c) => (
                 <li key={`${c.language}/${signKey(c.word)}`}>
-                  <span>
-                    <strong>{c.word}</strong> <span className="muted">{c.language.toUpperCase()}</span>
-                  </span>
                   <button
                     type="button"
+                    className="btn is-quiet saved-play"
                     disabled={busy && phase.name !== "review"}
                     onClick={() => setPhase({ name: "review", clip: c })}
+                    aria-label={`Play ${c.word}, ${c.language.toUpperCase()}`}
                   >
-                    Play
+                    <Icon name="play" />
+                    <strong>{c.word}</strong>
+                    <span>{c.language.toUpperCase()}</span>
                   </button>
-                  <button type="button" onClick={() => download(c, signFileName(c))}>Download</button>
-                  <button type="button" className="danger" onClick={() => remove(c)}>Delete</button>
+                  <button
+                    type="button"
+                    className="btn is-quiet"
+                    onClick={() => download(c, signFileName(c))}
+                    aria-label={`Download ${c.word}`}
+                  >
+                    Download
+                  </button>
+                  <button
+                    type="button"
+                    className="btn is-quiet"
+                    onClick={() => remove(c)}
+                    aria-label={`Delete ${c.word}`}
+                  >
+                    Delete
+                  </button>
                 </li>
               ))}
             </ul>
-            </>
           )}
         </section>
-      </main>
-    </div>
+      </div>
+    </main>
   );
 }

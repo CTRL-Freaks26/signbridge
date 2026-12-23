@@ -1,106 +1,88 @@
-import { useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useSyncExternalStore } from "react";
 import SignToText from "./components/SignToText";
 import SpeechToSign from "./components/SpeechToSign";
-import SpeakButton from "./components/SpeakButton";
-import { cleanTranscript } from "./lib/gemma";
-import "./App.css";
+import { Hand, Loader } from "./components/ui/Hand";
+import { Icon } from "./components/ui/Icon";
 
-type PanelId = "sign" | "speech";
+// A separate screen: it needs the camera for itself, and most visitors never use it.
+const SignRecorder = lazy(() => import("./components/SignRecorder"));
+
+type View = "sign" | "speech" | "record";
+
+/** `color` is the screen's own colour, which the phone's status bar takes over. */
+const VIEWS: Record<View, { title: string; color: string }> = {
+  sign: { title: "Sign to text", color: "#ffc933" },
+  speech: { title: "Speech to sign", color: "#3cc7bf" },
+  record: { title: "Record a sign", color: "#0e1b4d" },
+};
+
+function useView(): View {
+  const hash = useSyncExternalStore(
+    (changed) => {
+      window.addEventListener("hashchange", changed);
+      return () => window.removeEventListener("hashchange", changed);
+    },
+    () => window.location.hash.slice(1),
+  );
+  return hash === "speech" || hash === "record" ? hash : "sign";
+}
 
 export default function App() {
-  const [panel, setPanel] = useState<PanelId>("sign");
-  const [text, setText] = useState("");
-  const [cleaned, setCleaned] = useState("");
-  const [cleaning, setCleaning] = useState(false);
-  const textRef = useRef("");
-  // Drops a Gemma reply that belongs to an older transcript.
-  const requestId = useRef(0);
+  const view = useView();
 
-  function handleRecognized(next: string) {
-    if (textRef.current === next) return;
-    textRef.current = next;
-    requestId.current += 1;
-    setCleaning(false);
-    setText(next);
-    setCleaned("");
-  }
+  useEffect(() => {
+    document.title = `${VIEWS[view].title} | SignBridge`;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", VIEWS[view].color);
+    // Seen when a phone scrolls past the end of the page.
+    document.documentElement.style.background = VIEWS[view].color;
+    window.scrollTo(0, 0);
+  }, [view]);
 
-  async function handleClean() {
-    const source = text;
-    const id = ++requestId.current;
-    setCleaning(true);
-    const next = await cleanTranscript(source);
-    if (id !== requestId.current) return;
-    setCleaned(next);
-    setCleaning(false);
-  }
-
-  const sentence = cleaned.trim() ? cleaned : text;
-  const canClean = text.trim().length > 0 && !cleaning;
+  const current = (id: View) => (view === id ? ("page" as const) : undefined);
 
   return (
-    <div className="app">
-      <header>
-        <h1>SignBridge</h1>
-        <p className="tagline">Turn signs into speech, and speech into signs.</p>
+    <div className="app" data-view={view}>
+      <header className="nav">
+        <a className="brand" href="#sign" translate="no">
+          <Hand value={1} size={26} />
+          SignBridge
+        </a>
+        <nav aria-label="Main">
+          {/* A large screen shows both directions at once, so there one link opens them. */}
+          <a className="nav-wide" href="#sign" aria-current={view === "record" ? undefined : "page"}>
+            Translate
+          </a>
+          <a className="nav-narrow" href="#sign" aria-current={current("sign")}>
+            <Icon name="hand" />
+            Sign to text
+          </a>
+          <a className="nav-narrow" href="#speech" aria-current={current("speech")}>
+            <Icon name="mic" />
+            Speech to sign
+          </a>
+          <a href="#record" aria-current={current("record")}>
+            <Icon name="camera" />
+            Record a sign
+          </a>
+        </nav>
       </header>
 
-      <div className="bridge-tabs" role="tablist" aria-label="Translation direction">
-        <button
-          type="button"
-          role="tab"
-          id="tab-sign"
-          aria-selected={panel === "sign"}
-          aria-controls="panel-sign"
-          onClick={() => setPanel("sign")}
+      {view === "record" ? (
+        <Suspense
+          fallback={
+            <main className="recorder is-loading">
+              <Loader label="Opening the recorder" />
+            </main>
+          }
         >
-          Sign → Text/Speech
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="tab-speech"
-          aria-selected={panel === "speech"}
-          aria-controls="panel-speech"
-          onClick={() => setPanel("speech")}
-        >
-          Speech → Sign
-        </button>
-      </div>
-
-      <main className="two-panel">
-        <div
-          id="panel-sign"
-          className={panel === "sign" ? "bridge-column is-active" : "bridge-column"}
-        >
-          <SignToText onText={handleRecognized} />
-          <section className="panel" aria-labelledby="cleanup-title">
-            <h2 id="cleanup-title">Sentence</h2>
-            <div className="row">
-              <button type="button" onClick={handleClean} disabled={!canClean}>
-                {cleaning ? "Cleaning up…" : "Clean up with AI"}
-              </button>
-            </div>
-            {cleaning ? (
-              <p className="muted" role="status">
-                Cleaning up the sentence…
-              </p>
-            ) : null}
-            <h3>{cleaned.trim() ? "Cleaned sentence" : "Recognized text"}</h3>
-            <p className="sentence" aria-live="polite">
-              {sentence.trim() ? sentence : "Signs you make will show up here."}
-            </p>
-            <SpeakButton text={sentence} />
-          </section>
-        </div>
-
-        <div
-          id="panel-speech"
-          className={panel === "speech" ? "bridge-column is-active" : "bridge-column"}
-        >
+          <SignRecorder />
+        </Suspense>
+      ) : (
+        <main className="bridge">
+          <SignToText />
           <SpeechToSign />
-        </div>
-      </main>
+        </main>
+      )}
     </div>
   );
 }

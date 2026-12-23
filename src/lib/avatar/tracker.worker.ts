@@ -5,7 +5,7 @@
 import { FaceLandmarker, FilesetResolver, HandLandmarker, PoseLandmarker } from "@mediapipe/tasks-vision";
 
 export type Point = { x: number; y: number; z: number };
-export type TrackerSetup = { model: "hands" | "body" | "face"; modelUrl: string; wasmUrl: string };
+export type TrackerSetup = { model: "hands" | "body" | "face"; modelFile: Uint8Array; wasmUrl: string };
 export type TrackerRequest = { picture: ImageBitmap; time: number };
 /** One entry per hand or person: positions in the picture (0..1) and in space (metres). */
 export type TrackerResult = {
@@ -19,11 +19,11 @@ export type TrackerReply = { ok: true; result: TrackerResult | null } | { ok: fa
 const reply = (message: TrackerReply) => self.postMessage(message);
 let tracker: HandLandmarker | PoseLandmarker | FaceLandmarker | null = null;
 
-async function setUp({ model, modelUrl, wasmUrl }: TrackerSetup): Promise<void> {
+async function setUp({ model, modelFile, wasmUrl }: TrackerSetup): Promise<void> {
   // `true`: module workers cannot use the classic script loader.
   const files = await FilesetResolver.forVisionTasks(wasmUrl, true);
   const shared = {
-    baseOptions: { modelAssetPath: modelUrl, delegate: "CPU" },
+    baseOptions: { modelAssetBuffer: modelFile, delegate: "CPU" },
     runningMode: "VIDEO",
   } as const;
   tracker =

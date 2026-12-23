@@ -2,7 +2,8 @@
  * Reads the signer's arms and hands from one picture. Used live (the avatar copies you) and for
  * recordings, so what you see while practising is what a recording will contain.
  */
-import { WASM_URL } from "../handLandmarker";
+import { downloadEngine, ENGINE, WASM_URL } from "../handLandmarker";
+import { download, together, type OnProgress } from "../download";
 import type { Vec3 } from "./aslPoses";
 import { readFace } from "./face";
 import type { ClipFrame } from "./signClip";
@@ -20,6 +21,13 @@ const BODY_POINTS = [11, 12, 13, 14, 15, 16];
 /** MediaPipe has y down and z away from the camera; clips use y up and z towards it. */
 const toClip = (p: Point): Vec3 => [round(p.x), round(-p.y), round(-p.z)];
 export const round = (n: number) => Math.round(n * 1e4) / 1e4; // 0.1 mm keeps files small
+
+/** The files to download, with their sizes in bytes. */
+const MODELS = {
+  hands: { file: "hand_landmarker.task", size: 7_819_105 },
+  body: { file: "pose_landmarker.task", size: 9_398_198 },
+  face: { file: "face_landmarker.task", size: 3_758_596 },
+};
 
 /** A worker that answers one request at a time. */
 class Tracker {
@@ -50,9 +58,22 @@ export class FrameReader {
   private clock = 0;
   private queue: Promise<unknown> = Promise.resolve();
 
-  async load(): Promise<this> {
-    const url = (file: string) => new URL(import.meta.env.BASE_URL + file, location.origin).href;
-    const face = this.face!.ask({ model: "face", modelUrl: url("face_landmarker.task"), wasmUrl: WASM_URL })
+  async load(onProgress: OnProgress): Promise<this> {
+    const { hands, body, face: faceModel } = MODELS;
+    const [engineProgress, ...progress] = together(
+      [ENGINE.worker.size, hands.size, body.size, faceModel.size],
+      onProgress,
+    );
+    const progressOf = { hands: progress[0], body: progress[1], face: progress[2] };
+    // One download for all three workers, which then find it in the browser's cache.
+    const engine = downloadEngine("worker", engineProgress);
+    const setUp = async (tracker: Tracker, model: keyof typeof MODELS) => {
+      const { file, size } = MODELS[model];
+      const modelFile = await download(import.meta.env.BASE_URL + file, size, progressOf[model]);
+      await engine;
+      await tracker.ask({ model, modelFile, wasmUrl: WASM_URL }, [modelFile.buffer]);
+    };
+    const face = setUp(this.face!, "face")
       .catch((err) => {
         console.warn("SignBridge: facial expressions are not available.", err);
         this.face?.close();
@@ -60,8 +81,8 @@ export class FrameReader {
       });
     try {
       await Promise.all([
-        this.hands.ask({ model: "hands", modelUrl: url("hand_landmarker.task"), wasmUrl: WASM_URL }),
-        this.body.ask({ model: "body", modelUrl: url("pose_landmarker.task"), wasmUrl: WASM_URL }),
+        setUp(this.hands, "hands"),
+        setUp(this.body, "body"),
         face,
       ]);
     } catch (err) {
@@ -116,12 +137,18 @@ export class FrameReader {
 }
 
 let shared: Promise<FrameReader> | null = null;
+/** Everyone waiting for the reader; they all see the same download. */
+const waiting = new Set<OnProgress>();
 /** The one reader for the whole app. A failed start is forgotten, so trying again can work. */
-export function getFrameReader(): Promise<FrameReader> {
-  shared ??= new FrameReader().load().catch((err) => {
-    shared = null;
-    throw err;
-  });
+export function getFrameReader(onProgress?: OnProgress): Promise<FrameReader> {
+  if (onProgress) waiting.add(onProgress);
+  shared ??= new FrameReader()
+    .load((part) => waiting.forEach((tell) => tell(part)))
+    .catch((err) => {
+      shared = null;
+      throw err;
+    })
+    .finally(() => waiting.clear());
   return shared;
 }
 
