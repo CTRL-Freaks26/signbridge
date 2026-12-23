@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { SignClip, SignLanguage } from "../lib/avatar/signClip";
-import type { LivePose } from "../lib/avatar/signMotion";
+import { useLiveCopy } from "../hooks/useLiveCopy";
 import type { SignItem } from "./SignAvatar";
 import {
   deleteSign,
@@ -29,10 +29,6 @@ type Phase =
   | { name: "filming"; left: number }
   | { name: "tracking"; percent: number }
   | { name: "review"; clip: SignClip };
-
-type Seen = { face: boolean; body: boolean; left: boolean; right: boolean };
-
-const REST: LivePose = { left: null, right: null, together: null, face: null };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -70,81 +66,33 @@ export default function SignRecorder() {
   /** The sign just deleted, until the next message, so a slip can be undone. */
   const [deleted, setDeleted] = useState<SignClip | null>(null);
   useEffect(() => setDeleted(null), [phase, word]);
-  /** Download of the trackers, 0..1. */
-  const [trackers, setTrackers] = useState(0);
+  /** Download of the trackers when live copying is off, 0..1. */
+  const [readerProgress, setReaderProgress] = useState(0);
   const [saved, setSaved] = useState<SignClip[]>([]);
   // Raising this number makes the avatar perform the sign again.
   const [replay, setReplay] = useState(0);
 
   // ---- Live copy: the avatar mirrors the signer, so mistakes show before recording ----
   const [live, setLive] = useState(true);
-  const [seen, setSeen] = useState<Seen | null>(null); // null while the trackers load
-  const [speed, setSpeed] = useState(0); // camera pictures read per second
   // The camera cannot see how fingers weave together, so the signer says it.
   const [interlock, setInterlock] = useState(false);
   const interlockRef = useRef(interlock);
   interlockRef.current = interlock;
   const filmingRef = useRef(false);
-  const livePose = useRef<LivePose>(REST);
-  const [liveItem] = useState<SignItem>(() => ({ kind: "live", read: () => livePose.current }));
   // Reading a recording needs the trackers, and in review the avatar shows the recording.
   const copying =
     live && camera === "ready" && phase.name !== "tracking" && phase.name !== "review";
-  useEffect(() => {
-    if (!copying) return;
-    let stopped = false;
-    const run = async () => {
-      const [{ getFrameReader }, { LiveMotion }] = await Promise.all([
-        import("../lib/avatar/frameReader"),
-        import("../lib/avatar/signMotion"),
-      ]);
-      const reader = await getFrameReader((part) => !stopped && setTrackers(Math.round(part * 100) / 100));
-      const motion = new LiveMotion();
-      let last = performance.now();
-      let shown = "";
-      let counted = 0;
-      let countedFrom = last;
-      while (!stopped) {
-        const video = videoRef.current;
-        // A hidden tab gets no new pictures, and need not use the processor.
-        if (!video || video.readyState < 2 || document.hidden) {
-          await wait(200);
-          continue;
-        }
-        const now = performance.now();
-        const frame = await reader.read(video, (now - last) / 1000);
-        last = now;
-        if (stopped) return;
-        livePose.current = motion.next(frame, now / 1000, interlockRef.current);
-        const next: Seen = { face: !!frame?.face, body: !!frame, left: !!frame?.left, right: !!frame?.right };
-        // Re-render only when something changed, not for every camera picture.
-        if (JSON.stringify(next) !== shown) {
-          shown = JSON.stringify(next);
-          setSeen(next);
-        }
-        counted++;
-        if (now - countedFrom > 2000) {
-          setSpeed(Math.round((counted * 1000) / (now - countedFrom)));
-          counted = 0;
-          countedFrom = now;
-        }
-        // Never faster than the camera. While filming, rest as long as each reading took: the
-        // recording needs the processor more than the live copy does.
-        const took = performance.now() - now;
-        await wait(Math.max(filmingRef.current ? took : 0, 33 - took));
-      }
-    };
-    run().catch((err) => {
-      console.warn("SignBridge: live copying stopped.", err);
-      if (stopped) return;
+  const { item: liveItem, seen, speed, progress } = useLiveCopy({
+    videoRef,
+    active: copying,
+    interlockRef,
+    easyRef: filmingRef, // the recording needs the processor more than the live copy does
+    onFail: () => {
       setLive(false);
       setMessage("The avatar cannot copy you live on this device. Recording still works.");
-    });
-    return () => {
-      stopped = true;
-      livePose.current = REST;
-    };
-  }, [copying]);
+    },
+  });
+  const trackers = Math.max(progress, readerProgress);
 
   const refresh = useCallback(() => {
     listSavedSigns()
@@ -190,7 +138,7 @@ export default function SignRecorder() {
       const { trackVideo } = await import("../lib/avatar/trackVideo");
       const { clip, filmed } = await trackVideo(video, word.trim(), language, (done) => {
         if (mounted.current) setPhase({ name: "tracking", percent: Math.round(done * 100) });
-      }, (part) => mounted.current && setTrackers(Math.round(part * 100) / 100));
+      }, (part) => mounted.current && setReaderProgress(Math.round(part * 100) / 100));
       if (!mounted.current) return;
       setMessage(summary(clip, filmed));
       setPhase({ name: "review", clip: interlockRef.current ? { ...clip, interlock: true } : clip });
@@ -409,7 +357,6 @@ export default function SignRecorder() {
             <p>Would a signer understand this? It is shown like a mirror, to match your camera.</p>
             <div className="row is-actions">
               <button type="button" className="btn is-main" onClick={() => keep(reviewed)}>
-                <Icon name="check" />
                 Keep
               </button>
               <button type="button" className="btn is-outline" onClick={() => setPhase({ name: "ready" })}>
@@ -418,7 +365,6 @@ export default function SignRecorder() {
             </div>
             <div className="row is-tight">
               <button type="button" className="btn is-quiet" onClick={() => setReplay((n) => n + 1)}>
-                <Icon name="replay" />
                 Play again
               </button>
               <button

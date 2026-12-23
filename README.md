@@ -14,6 +14,7 @@ License: MIT.
 ## Features
 
 - **Sign → Text/Speech.** The camera recognises signs you have trained. **Fix spelling** asks Gemma to fix spacing and spelling. **Speak** reads the sentence aloud with the browser's text-to-speech, and the full-screen button shows it large, also turned around for someone sitting opposite.
+- **The signer copies you.** While you sign or teach, the avatar repeats your movement like a mirror, so you see what the camera sees. On by default on large screens; on phones press **Show signer copying me** (a large first download).
 - **Speech → Sign.** Type text or dictate it; a 3D avatar performs recorded ASL or USL signs, and fingerspells every other word (see below).
 - **Fails open.** If the API key is missing, the model errors, or the call takes longer than 10 seconds, a local spacing and sentence-case formatter is used instead, so the app never blocks.
 
@@ -31,7 +32,8 @@ License: MIT.
 - `src/components/ui/Hand.tsx` is the logo and every loader: it counts progress on its fingers, with
   the ASL shapes for 1 to 5. Give it a `value` when the progress is known.
 - Text is set in Atkinson Hyperlegible Next, served with the app.
-- Phones show one direction at a time (`#sign`, `#speech`, `#record`); from 1000 px both are side by side.
+- A switch chooses the direction (`#sign`, `#speech`); the recorder is `#record`. The menu is at the
+  bottom on phones and at the top from 1000 px.
 
 ## Setup
 

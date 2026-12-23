@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Icon } from "./ui/Icon";
 
 /** The sentence as large as the screen allows, to show it to someone across a table. */
 export default function BigText({ text, onClose }: { text: string; onClose: () => void }) {
@@ -16,11 +15,9 @@ export default function BigText({ text, onClose }: { text: string; onClose: () =
       </p>
       <div className="row">
         <button type="button" className="btn is-quiet" aria-pressed={turned} onClick={() => setTurned(!turned)}>
-          <Icon name="rotate" />
           Turn around
         </button>
         <button type="button" className="btn is-main" onClick={() => ref.current?.close()}>
-          <Icon name="close" />
           Close
         </button>
       </div>

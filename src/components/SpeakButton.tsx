@@ -46,7 +46,6 @@ export default function SpeakButton({ text }: { text: string }) {
   return (
     <>
       <button type="button" className="btn is-main" onClick={speak} disabled={!speaking && !text.trim()}>
-        <Icon name={speaking ? "stop" : "speak"} />
         {speaking ? "Stop" : "Speak"}
       </button>
       <button

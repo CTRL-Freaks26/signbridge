@@ -57,7 +57,7 @@ button { padding: 0; border: 0; background: none; cursor: pointer; }
   min-height: 3rem;
   padding: 0 1.1rem;
   border: 2px solid transparent;
-  border-radius: 0.9rem;
+  border-radius: 0.4rem;
   font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
@@ -67,23 +67,25 @@ button { padding: 0; border: 0; background: none; cursor: pointer; }
 .btn, .btn.is-main { background: var(--ink); color: var(--field); }
 .btn.is-main { min-height: 3.5rem; padding-inline: 1.5rem; font-size: 1.15rem; }
 .btn.is-outline { min-height: 3.5rem; border-color: var(--ink); background: none; color: var(--ink); }
-.btn.is-quiet { background: var(--tint); color: var(--ink); }
+/* Small actions are words, not boxes: only the main action of a screen looks like a button. */
+.btn.is-quiet { padding-inline: 0.15rem; border: 0; background: none; color: var(--ink); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 0.28em; }
 .btn.is-icon { width: 3rem; padding: 0; flex: none; }
 .btn.is-link { min-height: 2.75rem; padding: 0 0.6rem; background: none; color: inherit; text-decoration: underline; text-underline-offset: 0.2em; }
 .btn:disabled, .btn.is-disabled { opacity: 0.45; cursor: not-allowed; }
 .btn:focus-within { outline: 3px solid var(--ink); outline-offset: 3px; }
 .btn:focus:not(:focus-visible) { outline: none; }
 @media (hover: hover) {
-  .btn.is-quiet:hover:not(:disabled), .btn.is-outline:hover:not(:disabled, .is-disabled) { background: color-mix(in srgb, var(--ink) 20%, transparent); }
+  .btn.is-quiet:hover:not(:disabled) { text-decoration-thickness: 4px; }
+  .btn.is-outline:hover:not(:disabled, .is-disabled) { background: color-mix(in srgb, var(--ink) 20%, transparent); }
   .btn.is-main:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 86%, var(--field)); }
 }
 .icon { width: 1.4rem; height: 1.4rem; flex: none; }
 
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
-.row.is-tight { gap: 0.4rem; }
-.row.is-tight .btn { min-height: 2.75rem; padding-inline: 0.85rem; }
+.row.is-tight { gap: 0 1.25rem; }
+.row.is-tight .btn { min-height: 2.75rem; }
+.row.is-tight .btn.is-outline { padding-inline: 0.85rem; }
 .row.is-tight .btn.is-icon { width: 2.75rem; padding: 0; }
-@media (max-width: 359px) { .row.is-tight .btn:not(.is-icon) { padding-inline: 0.6rem; } }
 .row.is-actions .btn.is-main, .row.is-actions .btn.is-outline { flex: 1 1 8.5rem; }
 
 .field { display: grid; gap: 0.35rem; min-width: 0; font-weight: 600; }
@@ -93,7 +95,7 @@ button { padding: 0; border: 0; background: none; cursor: pointer; }
   min-height: 3.5rem;
   padding: 0 1rem;
   border: 2px solid var(--ink);
-  border-radius: 0.9rem;
+  border-radius: 0.4rem;
   background-color: #fff;
   color: var(--navy);
   font-weight: 500;
@@ -157,23 +159,17 @@ details > :last-child { margin-bottom: 1rem; }
   color: var(--ink);
 }
 .brand { display: none; }
-.nav nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.25rem; padding: 0.4rem 0.5rem calc(0.4rem + env(safe-area-inset-bottom)); }
-.nav nav a {
-  display: grid;
-  justify-items: center;
-  align-content: center;
-  gap: 0.1rem;
-  min-height: 3.45rem;
-  border-radius: 0.9rem;
-  font-size: 0.875rem;
-  font-weight: 650;
-  text-decoration: none;
-  transition: background-color 160ms, color 160ms;
-}
-.nav nav a[aria-current] { background: var(--sun); color: var(--navy); }
-[data-view="speech"] .nav nav a[aria-current] { background: var(--lagoon); }
-[data-view="record"] .nav nav a[aria-current] { background: #fff; }
-.nav nav .nav-wide { display: none; }
+.nav nav { display: flex; align-items: center; gap: 1rem; padding: 0.6rem var(--gap) calc(0.6rem + env(safe-area-inset-bottom)); }
+.nav nav a { display: grid; place-items: center; min-height: 3rem; font-weight: 650; text-align: center; text-decoration: none; }
+/* The switch takes the colour of the side it is on. */
+.toggle { display: grid; flex: 1; grid-template-columns: 1fr 1fr; border: 2px solid #fff; border-radius: 0.4rem; }
+.toggle a { padding-inline: 0.4rem; }
+.toggle a:first-child[aria-current] { background: var(--sun); color: var(--navy); }
+.toggle a:last-child[aria-current] { background: var(--lagoon); color: var(--navy); }
+.nav nav .nav-record { display: flex; align-items: center; padding-inline: 0.2rem; white-space: pre; }
+@media (max-width: 359px) { .nav nav { gap: 0.5rem; } .nav nav a { font-size: 0.9rem; white-space: nowrap; } }
+.nav nav .nav-record[aria-current] { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 0.35em; }
+.nav-more { display: none; }
 
 /* ---------- The two directions ---------- */
 
@@ -191,37 +187,56 @@ details > :last-child { margin-bottom: 1rem; }
 .pane-head {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  padding: calc(0.6rem + env(safe-area-inset-top)) var(--gap) 0.6rem;
+  gap: 0 1.25rem;
+  min-height: 3.25rem;
+  padding: calc(0.25rem + env(safe-area-inset-top)) var(--gap) 0.25rem;
 }
-.pane-head h2 { flex: 1; min-width: 0; font-size: clamp(1.2rem, 6vw, 1.5rem); font-weight: 800; white-space: nowrap; }
-.pane-head .btn { min-height: 2.75rem; padding-inline: 0.85rem; }
+.pane-head .btn { min-height: 2.75rem; }
+.pane-head:not(:has(button)) { min-height: 0; padding-block: env(safe-area-inset-top) 0; }
 
 .controls { display: grid; gap: 0.85rem; padding: 1rem var(--gap); min-width: 0; }
 
 .stage { position: relative; min-width: 0; overflow: hidden; container-type: size; }
-/* The button matters more than the drawing. */
-@container (max-height: 21rem) { .stage-message > .hand { display: none; } }
+
+/* You, and the signer copying you: in the corner on a phone, side by side on a large screen. */
+.mirror { position: relative; display: grid; grid-template-rows: minmax(0, 1fr); min-width: 0; min-height: 0; }
+.signer-tile {
+  --field: var(--lagoon);
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  width: 34%;
+  max-width: 13rem;
+  aspect-ratio: 4 / 5;
+  overflow: hidden;
+  border-radius: 0.4rem;
+  background: var(--field);
+  box-shadow: 0 0 0 3px var(--navy);
+}
+.signer-tile .loader-label { font-size: 0.875rem; line-height: 1.2; }
+.signer-tile .hand { width: 36px !important; }
+.signer-note { position: absolute; inset: auto 0 0; padding: 0.35rem 0.5rem; background: var(--navy); color: #fff; font-size: 0.875rem; font-weight: 600; line-height: 1.2; }
+.signer-note.is-top { inset: 0 0 auto; }
 .stage-message {
   position: absolute;
   inset: 0;
   display: grid;
-  place-content: safe center;
-  justify-items: center;
+  align-content: safe end;
+  justify-items: start;
   gap: 0.9rem;
-  padding: 1.25rem;
+  padding: 1.25rem var(--gap);
   overflow-y: auto;
-  text-align: center;
 }
+.stage-message:has(> .loader, > .hand) { place-content: safe center; justify-items: center; }
 .stage-title { max-width: 16ch; font-size: clamp(1.75rem, 1.2rem + 2.4vw, 3rem); font-weight: 800; }
 
 /* Video and canvas are stacked and flipped TOGETHER so the skeleton stays aligned. */
 .camera { --field: var(--navy); --ink: var(--sun); position: relative; background: var(--field); color: var(--ink); }
-.camera video, .camera canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+.camera video, .camera canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 15%; transform: scaleX(-1); } /* cut the bottom before the head */
 .camera .is-over-video { background: rgb(14 27 77 / 72%); }
 
 .readout { position: absolute; left: 0.9rem; bottom: 0.9rem; display: flex; align-items: center; gap: 0.7rem; max-width: calc(100% - 1.8rem); font-weight: 650; }
-.readout p { padding: 0.25rem 0.75rem; border-radius: 0.6rem; background: var(--field); color: #fff; }
+.readout p { padding: 0.25rem 0.75rem; border-radius: 0.3rem; background: var(--field); color: #fff; }
 /* The ring closes while a sign is held; when it is full, the sign is typed. */
 .readout-ring {
   --hold: 0;
@@ -244,7 +259,7 @@ details > :last-child { margin-bottom: 1rem; }
 .prompt .sentence { font-size: clamp(1.75rem, 1.3rem + 1.6vw, 2.5rem); }
 
 .taught { display: flex; flex-wrap: wrap; gap: 0.4rem; max-height: 9rem; overflow-y: auto; }
-.taught button { display: flex; align-items: baseline; gap: 0.5rem; min-height: 2.75rem; padding: 0.55rem 0.8rem; border-radius: 0.6rem; background: var(--tint); }
+.taught button { display: flex; align-items: baseline; gap: 0.5rem; min-height: 2.75rem; padding: 0.55rem 0.8rem; border-radius: 0.3rem; background: var(--tint); }
 .taught span { font-size: 0.95rem; }
 
 /* ---------- The signer ---------- */
@@ -257,8 +272,8 @@ details > :last-child { margin-bottom: 1rem; }
 .avatar-letter.is-word { font-size: clamp(2rem, 8vmin, 4rem); }
 .avatar-failed { max-width: 26ch; font-size: 1.25rem; font-weight: 650; text-align: center; }
 
-.phrases { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.5rem; max-width: 30rem; }
-.phrases .btn { min-height: 3rem; }
+.phrases { display: flex; flex-wrap: wrap; align-items: center; gap: 0 1.1rem; }
+.phrases .btn { min-height: 2.75rem; }
 
 /* The sentence doubles as the scrubber: the letter being signed is filled, a word plays from there. */
 .caption { display: flex; flex-wrap: wrap; gap: 0.15rem 0.35rem; max-height: 26dvh; margin-inline: -0.35rem; padding-block: 2px; overflow-y: auto; }
@@ -292,7 +307,7 @@ details > :last-child { margin-bottom: 1rem; }
   width: 31%;
   height: auto;
   aspect-ratio: 4 / 5;
-  border-radius: 0.9rem;
+  border-radius: 0.4rem;
   box-shadow: 0 0 0 3px var(--navy);
 }
 /* A message needs the whole picture. */
@@ -304,7 +319,7 @@ details > :last-child { margin-bottom: 1rem; }
 
 .seen-box { position: absolute; inset: auto 0.75rem 0.75rem; }
 .seen { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-.seen li, .seen-loading { display: flex; align-items: center; gap: 0.35rem; width: fit-content; padding: 0.3rem 0.7rem 0.3rem 0.5rem; border-radius: 0.6rem; background: var(--navy); color: #fff; font-size: 0.95rem; font-weight: 600; }
+.seen li, .seen-loading { display: flex; align-items: center; gap: 0.35rem; width: fit-content; padding: 0.3rem 0.7rem 0.3rem 0.5rem; border-radius: 0.3rem; background: var(--navy); color: #fff; font-size: 0.95rem; font-weight: 600; }
 .seen li .icon { width: 1.1rem; height: 1.1rem; }
 .seen li.is-seen { background: var(--sun); color: var(--navy); }
 .filming { position: absolute; inset: 0; border: 6px solid var(--red); }
@@ -323,7 +338,7 @@ details > :last-child { margin-bottom: 1rem; }
 .btn.is-record::before { content: ""; width: 1rem; height: 1rem; border-radius: 50%; background: var(--red); }
 .word-list-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
 .words { display: flex; flex-wrap: wrap; gap: 0.4rem; }
-.words button { display: flex; align-items: center; justify-content: center; min-width: 2.75rem; gap: 0.3rem; min-height: 2.75rem; padding: 0 0.9rem; border: 2px solid transparent; border-radius: 0.6rem; background: var(--tint); font-weight: 600; }
+.words button { display: flex; align-items: center; justify-content: center; min-width: 2.75rem; gap: 0.3rem; min-height: 2.75rem; padding: 0 0.9rem; border: 2px solid transparent; border-radius: 0.3rem; background: var(--tint); font-weight: 600; }
 .words button:disabled { opacity: 0.5; }
 .words .icon { width: 1.1rem; height: 1.1rem; color: var(--sun); }
 .words [aria-pressed="true"] { border-color: var(--sun); }
@@ -367,43 +382,50 @@ dialog { border: 0; color: var(--ink); }
 /* ---------- A phone on its side: picture left, words right ---------- */
 
 @media (orientation: landscape) and (max-height: 540px) and (max-width: 999px) {
-  :root { --nav: calc(3.25rem + env(safe-area-inset-bottom)); }
-  .nav nav { padding-block: 0.25rem calc(0.25rem + env(safe-area-inset-bottom)); }
-  .nav nav a { display: flex; align-items: center; justify-content: center; gap: 0.4rem; min-height: 2.75rem; }
+  :root { --nav: calc(3.4rem + env(safe-area-inset-bottom)); }
+  .nav nav { padding-block: 0.2rem calc(0.2rem + env(safe-area-inset-bottom)); }
+  .nav nav a { min-height: 2.75rem; }
   .pane { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); height: calc(100dvh - var(--nav)); min-height: 0; padding-right: env(safe-area-inset-right); }
-  .pane .stage { grid-row: 1 / -1; grid-column: 1; }
+  .pane > .stage, .mirror { grid-row: 1 / -1; grid-column: 1; }
   .pane-head { grid-column: 2; }
   .controls { grid-column: 2; align-content: start; overflow-y: auto; }
   .stage-message { gap: 0.5rem; }
-  .stage-message > .hand { width: 64px !important; }
   .stage-title { font-size: 1.4rem; }
   .recorder { display: grid; grid-template-columns: 1fr 1fr; }
   .studio { position: sticky; top: 0; height: calc(100dvh - var(--nav)); }
 }
 
-/* ---------- Large screens: both directions side by side ---------- */
+/* ---------- Large screens ---------- */
 
 @media (min-width: 1000px) {
   :root { --nav: 4.5rem; --gap: clamp(1.5rem, 2.4vw, 2.75rem); }
   .app { padding: var(--nav) 0 0; }
-  .nav { inset: 0 0 auto; display: flex; align-items: center; justify-content: space-between; height: var(--nav); padding-inline: var(--gap); }
-  .brand { display: flex; align-items: center; min-height: 2.75rem; gap: 0.6rem; font-size: 1.5rem; font-weight: 800; letter-spacing: -0.02em; text-decoration: none; }
+  .nav { inset: 0 0 auto; display: grid; grid-template-columns: 1fr auto; align-items: center; height: var(--nav); padding-inline: var(--gap); }
+  .brand { display: flex; align-items: center; gap: 0.6rem; width: fit-content; min-height: 2.75rem; font-size: 1.5rem; font-weight: 800; letter-spacing: -0.02em; text-decoration: none; }
   .brand .hand { color: var(--sun); }
-  .nav nav { display: flex; padding: 0; }
-  .nav nav a { display: flex; align-items: center; gap: 0.5rem; min-height: 2.9rem; padding-inline: 1.1rem; font-size: 1.0625rem; }
-  .nav nav .nav-wide { display: flex; }
-  .nav nav .nav-narrow { display: none; }
-  [data-view] .nav nav a[aria-current] { background: #fff; color: var(--navy); }
+  .nav nav { gap: 2rem; padding: 0; }
+  .nav nav a { min-height: 2.75rem; }
+  .toggle a { padding-inline: 1.5rem; }
+  .nav-more { display: inline; }
 
-  .bridge { display: grid; grid-template-columns: 1fr 1fr; }
-  [data-view] .bridge .pane { display: grid; }
   .pane { grid-template-rows: auto minmax(16rem, 1fr) auto; }
-  .pane-head { padding-block: 1.1rem; min-height: 5rem; }
-  .pane-head h2 { font-size: 2rem; }
-  /* Same height for both, so the two pictures stay level until someone writes a lot. */
-  .controls { align-content: start; min-height: 17rem; padding-block: 1.25rem 1.5rem; }
-  .pane-speech .controls { align-content: space-between; }
-  .pane-speech .controls:has(> :only-child) { align-content: end; }
+  .is-copying { grid-template-columns: 1fr 1fr; }
+  .signer-tile { position: relative; inset: auto; width: auto; max-width: none; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
+  .signer-tile .loader-label { font-size: 1.25rem; }
+  .signer-tile .hand { width: 88px !important; }
+  .signer-tile .signer-note { inset: auto auto 0 0; padding: 0.5rem 1rem; font-size: 1.0625rem; }
+  /* Words left, what to do with them right, each under its own picture. */
+  .pane-sign .controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; gap: 0.5rem calc(var(--gap) * 2); min-height: 11.5rem; padding-block: 1.25rem 1.5rem; }
+  .pane-sign .controls > .row.is-actions { grid-column: 2; grid-row: 1; }
+  .pane-sign .controls > .row.is-tight { grid-column: 2; }
+  .pane-sign .sentence-box { grid-row: span 2; }
+
+  /* The signer keeps most of the screen; the sentence is written beside it. */
+  .pane-speech { grid-template: auto minmax(0, 1fr) / minmax(0, 1.5fr) minmax(24rem, 1fr); }
+  .pane-speech .stage { grid-row: 1 / -1; }
+  .pane-speech .pane-head { grid-column: 2; grid-row: 1; padding-top: 1rem; }
+  .pane-speech .controls { grid-column: 2; align-content: end; padding-bottom: 2rem; }
+  .pane-speech .caption { max-height: 45dvh; }
 
   .recorder { display: grid; grid-template-columns: minmax(0, 1fr) minmax(23rem, 28rem); }
   .studio { position: sticky; top: var(--nav); display: grid; grid-template-columns: 1fr 1fr; height: calc(100dvh - var(--nav)); }

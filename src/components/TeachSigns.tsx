@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import type { useSignRecognizer } from "../hooks/useSignRecognizer";
-import { Icon } from "./ui/Icon";
 
 type Notice = { text: string; undo?: () => void };
 
@@ -88,7 +87,6 @@ export default function TeachSigns({ recognizer }: { recognizer: ReturnType<type
             onClick={recognizer.start}
             disabled={status === "starting" || status === "loading"}
           >
-            <Icon name="camera" />
             Turn on camera
           </button>
         )}

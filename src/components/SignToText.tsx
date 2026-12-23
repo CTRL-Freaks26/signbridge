@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { HandLandmarker } from "@mediapipe/tasks-vision";
+import { useLiveCopy } from "../hooks/useLiveCopy";
 import { SAMPLES_PER_RECORDING, useSignRecognizer } from "../hooks/useSignRecognizer";
 import { cleanTranscript } from "../lib/gemma";
 import BigText from "./BigText";
@@ -8,7 +9,22 @@ import TeachSigns from "./TeachSigns";
 import { Bar, Hand, Loader } from "./ui/Hand";
 import { Icon } from "./ui/Icon";
 
-export default function SignToText() {
+const SignAvatar = lazy(() => import("./SignAvatar"));
+
+/** Whether the signer copies you. Until someone chooses: yes, except on phones, where it is a large download. */
+const COPY_KEY = "signbridge.copy";
+function copyChoice(): boolean {
+  try {
+    const saved = localStorage.getItem(COPY_KEY);
+    if (saved) return saved === "on";
+  } catch {
+    /* storage can be blocked */
+  }
+  return window.matchMedia("(min-width: 1000px)").matches;
+}
+
+/** `onScreen`: false while the other direction shows. Nothing needs tracking then. */
+export default function SignToText({ onScreen }: { onScreen: boolean }) {
   const [teaching, setTeaching] = useState(false);
   const recognizer = useSignRecognizer({ typing: !teaching });
   const { videoRef, landmarksRef, holdRef, status, progress, transcript, currentPrediction } = recognizer;
@@ -40,6 +56,25 @@ export default function SignToText() {
   // The recognizer writes to refs ~30x/s. Drawing from our own animation loop reads them
   // directly, so neither ever causes React re-renders.
   const running = status === "ready";
+
+  // ---- The signer copies you ----
+  const [copy, setCopy] = useState(copyChoice);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const chooseCopy = (on: boolean) => {
+    setCopy(on);
+    setCopyFailed(false);
+    try {
+      localStorage.setItem(COPY_KEY, on ? "on" : "off");
+    } catch {
+      /* storage can be blocked; the choice then lasts until the page closes */
+    }
+  };
+  const copying = copy && running && !copyFailed;
+  const mirror = useLiveCopy({
+    videoRef,
+    active: copying && onScreen,
+    onFail: () => setCopyFailed(true),
+  });
   useEffect(() => {
     if (!running) return;
     let rafId = 0;
@@ -92,7 +127,12 @@ export default function SignToText() {
   return (
     <section className={`pane pane-sign${cameraOn ? " is-live" : ""}`} aria-labelledby="sign-title">
       <div className="pane-head">
-        <h2 id="sign-title">Sign to text</h2>
+        <h2 id="sign-title" className="sr-only">Sign to text</h2>
+        {running && (
+          <button type="button" className="btn is-quiet" onClick={() => chooseCopy(!copying)}>
+            {copying ? "Hide signer" : "Show signer copying me"}
+          </button>
+        )}
         {cameraOn && (
           <button type="button" className="btn is-quiet" onClick={recognizer.stop}>
             Camera off
@@ -110,6 +150,7 @@ export default function SignToText() {
         )}
       </div>
 
+      <div className={`mirror${copying ? " is-copying" : ""}`}>
       <div className="stage camera">
         {/* muted + playsInline are required for autoplay on mobile browsers */}
         <video ref={videoRef} muted playsInline aria-label="Your camera">
@@ -121,10 +162,8 @@ export default function SignToText() {
 
         {status === "off" && (
           <div className="stage-message">
-            <Hand value={1} size="clamp(88px, 22vmin, 190px)" />
-            <p className="stage-title">Sign to your camera and read it as text</p>
+            <p className="stage-title">Your camera is off</p>
             <button type="button" className="btn is-main" onClick={recognizer.start}>
-              <Icon name="camera" />
               Turn on camera
             </button>
             <p>The video stays on this device.</p>
@@ -155,7 +194,6 @@ export default function SignToText() {
                 : "Allow the camera for this site in your browser settings, then try again."}
             </p>
             <button type="button" className="btn is-main" onClick={recognizer.start}>
-              <Icon name="replay" />
               Try again
             </button>
           </div>
@@ -191,16 +229,40 @@ export default function SignToText() {
         )}
       </div>
 
+      {copying && (
+        <section className="signer-tile" aria-label="The signer, copying you">
+          <Suspense fallback={<div className="avatar"><Loader label="Downloading the signer" value={0} /></div>}>
+            <SignAvatar item={mirror.item} step={0} rate={1} mirror />
+          </Suspense>
+          {!mirror.seen ? (
+            <p className="signer-note number" role="status">
+              {mirror.progress < 1
+                ? `Downloading movement tracking ${Math.round(mirror.progress * 100)}%`
+                : "Starting movement tracking…"}
+            </p>
+          ) : (
+            !mirror.seen.body && (
+              <p className="signer-note" role="status">Move back until your shoulders show</p>
+            )
+          )}
+        </section>
+      )}
+      {copyFailed && (
+        <p className="signer-note is-top" role="status">
+          The signer cannot copy you on this device. Reading signs still works.
+        </p>
+      )}
+      </div>
+
       {teaching ? (
         <TeachSigns recognizer={recognizer} />
       ) : (
         <div className="controls">
           {taught === 0 && empty ? (
             <div className="prompt">
-              <p className="sentence">Teach it your first sign</p>
-              <p>SignBridge reads the signs you have shown it. Each one takes about 3 seconds.</p>
+              <p className="sentence">No signs taught yet</p>
+              <p>SignBridge reads only the signs you have shown it. Teaching one takes about 3 seconds.</p>
               <button type="button" className="btn" onClick={() => setTeaching(true)}>
-                <Icon name="hand" />
                 Teach a sign
               </button>
             </div>

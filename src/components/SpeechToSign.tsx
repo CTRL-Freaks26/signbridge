@@ -297,7 +297,7 @@ const SpeechToSign: React.FC = () => {
   return (
     <section className="pane pane-speech" aria-labelledby="speech-title">
       <div className="pane-head">
-        <h2 id="speech-title">Speech to sign</h2>
+        <h2 id="speech-title" className="sr-only">Speech to sign</h2>
         <button type="button" className="btn is-quiet" onClick={() => setSettings(true)}>
           <Icon name="settings" />
           {signLanguage.toUpperCase()}
@@ -319,15 +319,16 @@ const SpeechToSign: React.FC = () => {
           </Suspense>
         ) : (
           <div className="stage-message">
-            <p className="stage-title">Say it or type it, and watch it signed</p>
+            <p className="stage-title">Type a sentence, or say it</p>
             <div className="phrases">
+              <span>Try</span>
               {PHRASES.map((phrase) => (
-                <button key={phrase} type="button" className="btn is-outline" onClick={() => say(phrase)}>
+                <button key={phrase} type="button" className="btn is-quiet" onClick={() => say(phrase)}>
                   {phrase}
                 </button>
               ))}
             </div>
-            <p>The 3D signer is an 11&nbsp;MB download.</p>
+            <p>The signer downloads the first time (11&nbsp;MB).</p>
           </div>
         )}
       </div>
@@ -365,11 +366,9 @@ const SpeechToSign: React.FC = () => {
             </div>
             <div className="row is-tight">
               <button type="button" className="btn is-quiet" onClick={() => setIsPlaying(!isPlaying)}>
-                <Icon name={isPlaying ? 'pause' : 'play'} />
                 {isPlaying ? 'Pause' : 'Play'}
               </button>
               <button type="button" className="btn is-quiet" onClick={() => playFrom(-1)}>
-                <Icon name="replay" />
                 Replay
               </button>
               <label className="speed push">

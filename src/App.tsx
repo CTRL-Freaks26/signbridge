@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useSyncExternalStore } from "react";
 import SignToText from "./components/SignToText";
 import SpeechToSign from "./components/SpeechToSign";
 import { Hand, Loader } from "./components/ui/Hand";
-import { Icon } from "./components/ui/Icon";
 
 // A separate screen: it needs the camera for itself, and most visitors never use it.
 const SignRecorder = lazy(() => import("./components/SignRecorder"));
@@ -48,21 +47,12 @@ export default function App() {
           SignBridge
         </a>
         <nav aria-label="Main">
-          {/* A large screen shows both directions at once, so there one link opens them. */}
-          <a className="nav-wide" href="#sign" aria-current={view === "record" ? undefined : "page"}>
-            Translate
-          </a>
-          <a className="nav-narrow" href="#sign" aria-current={current("sign")}>
-            <Icon name="hand" />
-            Sign to text
-          </a>
-          <a className="nav-narrow" href="#speech" aria-current={current("speech")}>
-            <Icon name="mic" />
-            Speech to sign
-          </a>
-          <a href="#record" aria-current={current("record")}>
-            <Icon name="camera" />
-            Record a sign
+          <div className="toggle">
+            <a href="#sign" aria-current={current("sign")}>Sign to text</a>
+            <a href="#speech" aria-current={current("speech")}>Speech to sign</a>
+          </div>
+          <a className="nav-record" href="#record" aria-current={current("record")}>
+            Record<span className="nav-more"> a sign</span>
           </a>
         </nav>
       </header>
@@ -79,7 +69,7 @@ export default function App() {
         </Suspense>
       ) : (
         <main className="bridge">
-          <SignToText />
+          <SignToText onScreen={view === "sign"} />
           <SpeechToSign />
         </main>
       )}
