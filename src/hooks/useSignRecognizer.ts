@@ -35,7 +35,7 @@ const GET_READY_MS = 1500;
 const RECORDING_TIMEOUT_MS = 6000;
 
 // v2: features grew from 63 (one hand) to 129 (two hands). Old v1 samples are incompatible.
-const STORAGE_KEY = "signbridge.samples.v2";
+export const SAMPLES_KEY = "signbridge.samples.v2";
 /** The text so far survives a visit to the recorder, which needs the camera for itself. */
 const TRANSCRIPT_KEY = "signbridge.transcript";
 
@@ -142,7 +142,7 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
     samplesRef.current = samples;
     setSamplesPerLabel(countByLabel(samples));
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(samples));
+      localStorage.setItem(SAMPLES_KEY, JSON.stringify(samples));
     } catch (err) {
       // Storage can be full or blocked (private mode). Training still works in memory.
       console.warn("Could not persist samples:", err);
@@ -153,7 +153,7 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
   useEffect(() => {
     let cancelled = false;
 
-    const stored = localStorage.getItem(STORAGE_KEY);
+    const stored = localStorage.getItem(SAMPLES_KEY);
     if (stored !== null) {
       try {
         const samples = parseSamples(stored);

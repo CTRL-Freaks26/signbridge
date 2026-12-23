@@ -725,10 +725,12 @@ export class Signer {
 
   private applyMotion(pose: HandPose, t: number): void {
     const keys = pose.motion!;
+    if (pose.flowing) t = ease(t);
     const next = Math.max(1, keys.findIndex((k) => k.at >= t));
     const a = keys[next - 1];
     const b = keys[next];
-    const k = ease((t - a.at) / (b.at - a.at));
+    const part = (t - a.at) / (b.at - a.at);
+    const k = pose.flowing ? part : ease(part);
     const turn = (key: typeof a) =>
       handOrientation(key.fingers ?? pose.fingers ?? [0, 1, 0], key.palm ?? pose.palm ?? [0, 0, 1]);
     // The target wrist already includes the first key, so add only the difference from it.

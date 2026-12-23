@@ -1,3 +1,4 @@
+import { saveFile } from "../lib/saveFile";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { SignClip, SignLanguage } from "../lib/avatar/signClip";
@@ -40,14 +41,7 @@ function summary(clip: SignClip, filmed: number): string {
   return `Kept ${kept.toFixed(1)} of ${filmed.toFixed(1)} seconds. Left hand seen ${seen("left")}% of the time, right hand ${seen("right")}%, face ${seen("face")}%.`;
 }
 
-function download(content: unknown, fileName: string) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(content)], { type: "application/json" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = fileName;
-  a.click();
-  URL.revokeObjectURL(url);
-}
+const downloadJson = (content: unknown, fileName: string) => saveFile(JSON.stringify(content), fileName);
 
 /**
  * Record a real sign and see the avatar perform it. Opened with #record.
@@ -370,7 +364,7 @@ export default function SignRecorder() {
               <button
                 type="button"
                 className="btn is-quiet"
-                onClick={() => download(reviewed, signFileName(reviewed))}
+                onClick={() => downloadJson(reviewed, signFileName(reviewed))}
               >
                 Download
               </button>
@@ -578,7 +572,7 @@ export default function SignRecorder() {
                 type="button"
                 className="btn is-quiet"
                 disabled={ofLanguage.length === 0}
-                onClick={() => download({ signs: ofLanguage }, `signbridge-${language}.json`)}
+                onClick={() => downloadJson({ signs: ofLanguage }, `signbridge-${language}.json`)}
               >
                 {`Download all ${language.toUpperCase()} (${ofLanguage.length})`}
               </button>
@@ -604,7 +598,7 @@ export default function SignRecorder() {
                   <button
                     type="button"
                     className="btn is-quiet"
-                    onClick={() => download(c, signFileName(c))}
+                    onClick={() => downloadJson(c, signFileName(c))}
                     aria-label={`Download ${c.word}`}
                   >
                     Download

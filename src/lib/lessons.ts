@@ -22,7 +22,7 @@ const LETTERS: Record<string, string> = {
   G: "Point your index finger to the side, with your thumb next to it.",
   H: "Point your index and middle fingers to the side, together.",
   I: "Make a fist and hold up your little finger.",
-  J: "Make an I, then draw a J with your little finger.",
+  J: "Hold up your little finger, then draw a J with it: down, then curve inwards and up.",
   K: "Hold up your index finger, middle finger forward, with your thumb between them.",
   L: "Point your index finger up and your thumb out.",
   M: "Fold three fingers over your thumb.",
@@ -38,7 +38,7 @@ const LETTERS: Record<string, string> = {
   W: "Hold up three fingers, apart.",
   X: "Make a fist and bend your index finger into a hook.",
   Y: "Hold out your thumb and little finger.",
-  Z: "Draw a Z in the air with your index finger.",
+  Z: "Hold up your index finger, then draw a Z in the air.",
 };
 
 const words = async (language: SignLanguage): Promise<Lesson[]> =>

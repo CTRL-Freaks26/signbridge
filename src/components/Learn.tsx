@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useHandCamera } from "../hooks/useHandCamera";
-import { spanOf, spanSeconds } from "../lib/avatar/sentence";
 import type { SignClip } from "../lib/avatar/signClip";
-import { drawHands } from "../lib/drawHands";
+import { drawHands, drawTrail } from "../lib/drawHands";
 import { checkHand, readShape } from "../lib/handCheck";
 import { ASL_READINGS } from "../lib/handReadings";
 import {
@@ -15,7 +14,9 @@ import {
   type CourseId,
   type Lesson,
 } from "../lib/lessons";
+import { isDrawn, MoveFollower } from "../lib/moveCheck";
 import type { Landmark } from "../types";
+import ResetDemo from "./ResetDemo";
 import SignAvatar, { type SignItem } from "./SignAvatar";
 import { CameraMessage } from "./ui/CameraMessage";
 import { Bar, Loader } from "./ui/Hand";
@@ -74,7 +75,10 @@ export default function Learn() {
   const lesson: Lesson | null = test
     ? (test.questions[test.at] ?? null)
     : (lessons.find((l) => l.name === name) ?? lessons.find((l) => !isLearned(l)) ?? lessons[0] ?? null);
-  const checked = lesson?.kind === "letter" && lesson.checked;
+  /** A hand shape that stays still, or a letter drawn in the air. The camera checks both, but not words. */
+  const still = lesson?.kind === "letter" && lesson.checked;
+  const drawn = lesson?.kind === "letter" && isDrawn(lesson.name);
+  const checked = still || drawn;
   const showing = lesson !== null && (!test || revealed);
 
   /** Everything that belongs to one sign starts again with the next. */
@@ -83,6 +87,7 @@ export default function Learn() {
     setRevealed(false);
     setHint("");
     held.current = 0;
+    follower.current = null;
   };
   const go = (to: Lesson) => {
     setTest(null);
@@ -148,37 +153,50 @@ export default function Learn() {
 
   // Movements are shown again and again; a still hand shape simply stays.
   const [step, setStep] = useState(0);
-  const again = item?.kind === "sign"
-    ? spanSeconds(spanOf(null, item.clip, null), rate) + 1.5
-    : item?.kind === "letter" && !checked
-      ? item.seconds + 1.5
-      : 0;
-  useEffect(() => {
-    if (!again) return;
-    const timer = setInterval(() => setStep((n) => n + 1), again * 1000);
-    return () => clearInterval(timer);
-  }, [again, item]);
+  const nextShow = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const showAgain = () => {
+    if (still) return;
+    // Only once she has finished: a slow device would cut the end of the movement off.
+    clearTimeout(nextShow.current);
+    nextShow.current = setTimeout(() => setStep((n) => n + 1), 1500);
+  };
+  useEffect(() => () => clearTimeout(nextShow.current), [item]);
 
   // ---- The camera checks it ----
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const ringRef = useRef<HTMLDivElement | null>(null);
   const held = useRef(0);
   const hintAt = useRef(0);
+  const follower = useRef<MoveFollower | null>(null);
   const onHands = (hands: Landmark[][], video: HTMLVideoElement, seconds: number) => {
     if (canvasRef.current) drawHands(canvasRef.current, video, hands);
     if (!checked || passed || !lesson || finished) return;
     // The raised hand signs; the other one may be resting in the picture.
     const hand = [...hands].sort((a, b) => a[0].y - b[0].y)[0];
-    const check = hand && checkHand(readShape(hand, video.videoWidth / video.videoHeight), lesson.name, ASL_READINGS);
-    // One misread picture costs a little, not everything.
-    held.current = Math.max(0, held.current + (check?.ok ? seconds : -seconds * 1.5));
-    ringRef.current?.style.setProperty("--hold", String(Math.min(held.current / HOLD_S, 1)));
-    if (held.current >= HOLD_S) {
+    const aspect = video.videoWidth / video.videoHeight;
+    const pass = () => {
+      ringRef.current?.style.setProperty("--hold", "1");
       setPassed(true);
       navigator.vibrate?.(40);
       if (!test || !revealed) markLearned(lesson);
+    };
+    if (drawn) {
+      follower.current ??= new MoveFollower(lesson.name);
+      const now = performance.now();
+      const move = follower.current.next(hand, aspect, now / 1000);
+      if (canvasRef.current) drawTrail(canvasRef.current, follower.current.trail(aspect));
+      if (move.ok) return pass();
+      if (now - hintAt.current < HINT_MS) return;
+      hintAt.current = now;
+      // In a test, the hint would give the answer away.
+      setHint(test && !revealed && hand ? "Draw it in the air." : `${move.hint}.`);
       return;
     }
+    const check = hand && checkHand(readShape(hand, aspect), lesson.name, ASL_READINGS);
+    // One misread picture costs a little, not everything.
+    held.current = Math.max(0, held.current + (check?.ok ? seconds : -seconds * 1.5));
+    ringRef.current?.style.setProperty("--hold", String(Math.min(held.current / HOLD_S, 1)));
+    if (held.current >= HOLD_S) return pass();
     const now = performance.now();
     if (now - hintAt.current < HINT_MS) return;
     hintAt.current = now;
@@ -255,7 +273,7 @@ export default function Learn() {
         </div>
         {/* Shown as a mirror, like the camera beside it, so both pictures can match. */}
         <section className="signer-tile" aria-label="The signer">
-          <SignAvatar item={item} step={step} rate={rate} mirror lively near />
+          <SignAvatar item={item} step={step} rate={rate} mirror lively near onDone={showAgain} />
         </section>
       </div>
 
@@ -332,7 +350,7 @@ export default function Learn() {
                 : !checked
                   ? test && !revealed
                     ? "Then press Show me and compare."
-                    : "The camera cannot check movement yet, so compare for yourself."
+                    : "The camera cannot check words yet, so compare for yourself."
                   : running
                     ? hint
                     : status === "starting" || status === "loading"
@@ -390,7 +408,7 @@ export default function Learn() {
                   <button type="button" className="btn is-quiet" onClick={startTest}>Test me</button>
                 )
               )}
-              {!checked && showing && (
+              {!still && showing && (
                 <button type="button" className="btn is-quiet" aria-pressed={slow} onClick={() => setSlow(!slow)}>
                   {slow ? "Normal speed" : "Slower"}
                 </button>
@@ -416,6 +434,7 @@ export default function Learn() {
                     </li>
                   ))}
                 </ul>
+                <ResetDemo className="btn is-quiet only-phone" />
               </div>
             )}
           </>

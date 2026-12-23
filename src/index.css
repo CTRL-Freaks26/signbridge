@@ -176,6 +176,8 @@ details > :last-child { margin-bottom: 1rem; }
 }
 .nav nav .nav-link[aria-current] { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 0.35em; }
 .nav-more { display: none; }
+.nav nav .nav-reset { display: none; min-height: 2.75rem; border: 0; background: none; color: inherit; font: inherit; font-weight: 650; cursor: pointer; }
+.reset-list { display: grid; gap: 0.3rem; margin: 0; padding-left: 1.2rem; font-weight: 700; }
 
 /* ---------- The two directions ---------- */
 
@@ -456,6 +458,8 @@ dialog { border: 0; color: var(--ink); }
   .toggle { grid-template-columns: 1fr 1fr; }
   .toggle a { padding-inline: 1.5rem; }
   .nav-more { display: inline; }
+  .nav nav .nav-reset { display: flex; }
+  .only-phone { display: none; }
 
   /* People are tall, so each gets a tall picture: you, the signer, then the words. */
   .pane-tall { grid-template: auto minmax(0, 1fr) / minmax(0, 1.5fr) minmax(23rem, 1fr); height: calc(100dvh - var(--nav)); min-height: 34rem; }

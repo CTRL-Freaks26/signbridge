@@ -16,7 +16,8 @@ License: MIT.
 - **Sign → Text/Speech.** The camera recognises signs you have trained. **Fix spelling** asks Gemma to fix spacing and spelling. **Speak** reads the sentence aloud with the browser's text-to-speech, and the full-screen button shows it large, also turned around for someone sitting opposite.
 - **The signer copies you.** While you sign or teach, the avatar repeats your movement like a mirror, so you see what the camera sees. On large screens you, the signer and the text stand side by side, and she waits there until the camera is on; on phones press **Show signer copying me** (a large first download).
 - **Speech → Sign.** Type text or dictate it; a 3D avatar performs recorded ASL or USL signs, and fingerspells every other word (see below).
-- **Learn.** The signer shows a sign, you copy it, and the camera says which finger to change until you have it. **Test me** asks the same signs from memory. It teaches every recorded USL or ASL word, and the ASL letters. Movement (words, J and Z) cannot be checked yet: you compare for yourself.
+- **Learn.** The signer shows a sign, you copy it, and the camera says which finger to change until you have it. **Test me** asks the same signs from memory. It teaches every recorded USL or ASL word, and the ASL letters. For J and Z it follows the fingertip that draws them (`src/lib/moveCheck.ts`). Words cannot be checked yet: you compare for yourself.
+- **Reset.** Puts the demo back to a first visit: deletes everything saved in this browser, after asking and offering a copy.
 - **Fails open.** If the API key is missing, the model errors, or the call takes longer than 10 seconds, a local spacing and sentence-case formatter is used instead, so the app never blocks.
 
 ## Tech stack

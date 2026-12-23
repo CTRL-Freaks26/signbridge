@@ -59,6 +59,9 @@ export const saveSign = (clip: SignClip) =>
   run("readwrite", (s) => s.put(clip, dbKey(clip.language, clip.word)));
 export const deleteSign = (language: SignLanguage, word: string) =>
   run("readwrite", (s) => s.delete(dbKey(language, word)));
+/** Also counts and clears records that this version cannot read. */
+export const countSigns = () => run("readonly", (s) => s.count());
+export const clearSigns = () => run("readwrite", (s) => s.clear());
 export const listSavedSigns = async (): Promise<SignClip[]> =>
   (await run<unknown[]>("readonly", (s) => s.getAll())).filter(isSignClip);
 

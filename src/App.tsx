@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useSyncExternalStore } from "react";
+import ResetDemo from "./components/ResetDemo";
 import SignToText from "./components/SignToText";
 import SpeechToSign from "./components/SpeechToSign";
 import { Hand, Loader } from "./components/ui/Hand";
@@ -57,6 +58,8 @@ export default function App() {
           <a className="nav-link" href="#record" aria-current={current("record")}>
             Record<span className="nav-more"> a sign</span>
           </a>
+          {/* On a phone there is no room here; it is on the Learn and teaching screens. */}
+          <ResetDemo className="nav-link nav-reset" />
         </nav>
       </header>
 

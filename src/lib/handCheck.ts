@@ -36,6 +36,31 @@ function axes(p: P3[]) {
   return { along, out, side: cross(along, out) };
 }
 
+const toPoints = (hand: Landmark[], aspect: number): P3[] =>
+  // The picture has y down and z away from the camera.
+  hand.map((q): P3 => [q.x * aspect, -q.y, -q.z * aspect]);
+
+/**
+ * Fingers fold towards the palm. If they seem to fold backwards, this is a left hand. Safer than
+ * the tracker's own label, which assumes a mirrored picture.
+ */
+function foldsBackwards(p: P3[]): boolean {
+  const { out } = axes(p);
+  const fold =
+    KNUCKLES.reduce((sum, k) => sum + dot(sub(p[k + 3], p[k]), out), 0) + dot(sub(p[THUMB_TIP], p[2]), out);
+  return fold <= 0;
+}
+export const isLeftHand = (hand: Landmark[], aspect: number) => foldsBackwards(toPoints(hand, aspect));
+
+/** How far each finger is bent in all, in degrees, from index to little. */
+export function jointBends(hand: Landmark[], aspect: number): number[] {
+  const p = toPoints(hand, aspect);
+  const { along } = axes(p);
+  return KNUCKLES.map(
+    (k) => between(along, sub(p[k + 1], p[k])) + between(sub(p[k + 1], p[k]), sub(p[k + 2], p[k + 1])),
+  );
+}
+
 /**
  * One hand as 20 numbers that do not depend on where it is, how large it is, or whether it is the
  * left or the right one. `aspect` is the width of the picture divided by its height.
@@ -48,15 +73,8 @@ function axes(p: P3[]) {
  *        hand), +y up, +z to the camera
  */
 export function readShape(hand: Landmark[], aspect: number): number[] {
-  // The picture has y down and z away from the camera.
-  let p = hand.map((q): P3 => [q.x * aspect, -q.y, -q.z * aspect]);
-  // Fingers fold towards the palm. If they seem to fold backwards, this is a left hand. Safer than
-  // the tracker's own label, which assumes a mirrored picture.
-  const seen = axes(p);
-  const fold =
-    KNUCKLES.reduce((sum, k) => sum + dot(sub(p[k + 3], p[k]), seen.out), 0) +
-    dot(sub(p[THUMB_TIP], p[2]), seen.out);
-  if (fold <= 0) p = p.map(([x, y, z]): P3 => [-x, y, z]);
+  let p = toPoints(hand, aspect);
+  if (foldsBackwards(p)) p = p.map(([x, y, z]): P3 => [-x, y, z]);
 
   const { along, out, side } = axes(p);
   const palm = length(sub(p[9], p[WRIST]));

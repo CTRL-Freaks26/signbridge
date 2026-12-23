@@ -42,6 +42,8 @@ export type HandPose = {
   offset?: Vec3;
   /** Only for letters that are drawn in the air (J, Z). */
   motion?: MotionKey[];
+  /** Drawn in one flowing line, without a stop at every step. */
+  flowing?: boolean;
 };
 
 export type PoseSet = Record<string, HandPose>;
@@ -155,11 +157,14 @@ export const ASL_POSES: PoseSet = {
   // Drawn as the signer sees it: down, then hooking to their left while the palm turns in.
   J: {
     ...I,
+    flowing: true,
     motion: [
-      { at: 0, move: [0, 0, 0] },
-      { at: 0.45, move: [0, -1.1, 0] },
-      { at: 0.75, move: [0.5, -1.5, 0], fingers: [0.35, 0.9, 0.2], palm: [1, 0, 0] },
-      { at: 1, move: [1.1, -0.9, 0], fingers: [0.6, 0.8, 0], palm: [0.3, 0, -1] },
+      { at: 0, move: [-0.4, 0.8, 0] },
+      { at: 0.5, move: [-0.4, -1, 0] },
+      { at: 0.64, move: [-0.2, -1.4, 0], fingers: [0.05, 1, 0.1], palm: [0.4, 0, 0.9] },
+      { at: 0.78, move: [0.35, -1.55, 0], fingers: [0.15, 1, 0.1], palm: [0.8, 0, 0.6] },
+      { at: 0.9, move: [0.9, -1.3, 0], fingers: [0.25, 1, 0.1], palm: [1, 0, 0.1] },
+      { at: 1, move: [1.15, -0.75, 0], fingers: [0.3, 1, 0], palm: [0.9, 0, -0.4] },
     ],
   },
   K,

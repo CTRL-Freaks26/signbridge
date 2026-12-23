@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import type { ChangeEvent, FormEvent } from "react";
 import type { useSignRecognizer } from "../hooks/useSignRecognizer";
+import { saveFile } from "../lib/saveFile";
+import ResetDemo from "./ResetDemo";
 
 type Notice = { text: string; undo?: () => void };
 
@@ -35,14 +37,7 @@ export default function TeachSigns({ recognizer, firstLabel = "" }: TeachSignsPr
     });
   };
 
-  const exportAll = () => {
-    const url = URL.createObjectURL(new Blob([exportSamples()], { type: "application/json" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "samples.json";
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const exportAll = () => saveFile(exportSamples(), "samples.json");
 
   const importFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -135,6 +130,7 @@ export default function TeachSigns({ recognizer, firstLabel = "" }: TeachSignsPr
         >
           Forget all
         </button>
+        <ResetDemo className="btn is-quiet only-phone" />
         <input ref={fileInputRef} type="file" accept="application/json,.json" onChange={importFile} hidden />
       </div>
     </div>

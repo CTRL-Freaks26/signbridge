@@ -26,6 +26,8 @@ type SignAvatarProps = {
   rate: number;
   /** Called once the avatar can sign, or has failed for good, so playback may begin. */
   onSettled?: () => void;
+  /** She has finished a letter or a sign. On a slow device that is later than its length says. */
+  onDone?: () => void;
   /** The recorded sign that comes after `item`, to get it ready in time. */
   upcoming?: SignClip | null;
   /** Stop drawing, to leave the processor to something more urgent. */
@@ -59,13 +61,15 @@ const motionOf = (clip: SignClip): Motion => {
   return motion;
 };
 
-export default function SignAvatar({ item, step, rate, onSettled, upcoming = null, paused = false, mirror = false, lively = false, listening = false, near = false }: SignAvatarProps) {
+export default function SignAvatar({ item, step, rate, onSettled, onDone, upcoming = null, paused = false, mirror = false, lively = false, listening = false, near = false }: SignAvatarProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const signerRef = useRef<Signer | null>(null);
   // Signs use both arms. Keep the last framing at rest, so the view does not wander.
   const wideRef = useRef(false);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
   const nearRef = useRef(near);
   nearRef.current = near;
   const mirrorRef = useRef(mirror);
@@ -176,7 +180,9 @@ export default function SignAvatar({ item, step, rate, onSettled, upcoming = nul
         // Idle frames are slow on purpose, so only signing frames say anything about speed.
         if (signer.busy && !aloneRef.current && quality.frame(dt)) renderer.setPixelRatio(quality.ratio);
         // After a hidden tab the gap can be minutes; hair physics would explode.
+        const wasBusy = signer.busy;
         signer.update(Math.min(dt, 0.1));
+        if (wasBusy && !signer.busy && itemRef.current) onDoneRef.current?.();
         aimCamera(1 - Math.exp(-dt * 5)); // glides, at the same speed at any frame rate
         renderer.render(scene, camera);
       });

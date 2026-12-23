@@ -30,3 +30,18 @@ export function drawHands(canvas: HTMLCanvasElement, video: HTMLVideoElement, ha
     ctx.stroke();
   }
 }
+
+/** The line a fingertip has drawn, in the picture's own 0..1. */
+export function drawTrail(canvas: HTMLCanvasElement, line: { x: number; y: number }[]): void {
+  const ctx = canvas.getContext("2d");
+  if (!ctx || line.length < 2) return;
+  ctx.lineCap = ctx.lineJoin = "round";
+  ctx.beginPath();
+  for (const q of line) ctx.lineTo(q.x * canvas.width, q.y * canvas.height);
+  ctx.lineWidth = 14;
+  ctx.strokeStyle = "#0e1b4d";
+  ctx.stroke();
+  ctx.lineWidth = 8;
+  ctx.strokeStyle = "#3cc7bf";
+  ctx.stroke();
+}
