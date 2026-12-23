@@ -47,13 +47,15 @@ export type FaceKey = {
   narrow: number;
   wide: number;
   half: number;
+  /** Smiling with a wide open mouth, as in laughing. `smile` is with (nearly) closed lips. */
+  grin: number;
   smile: number;
   frown: number;
   head: Vec3;
 };
 export const CALM_FACE: FaceKey = {
   browUp: 0, browDown: 0, browWorried: 0, eyesClosed: 0, eyesWide: 0,
-  open: 0, round: 0, narrow: 0, wide: 0, half: 0, smile: 0, frown: 0, head: [0, 0, 0],
+  open: 0, round: 0, narrow: 0, wide: 0, half: 0, grin: 0, smile: 0, frown: 0, head: [0, 0, 0],
 };
 
 const round = (n: number, places: number) => Math.round(n * 10 ** places) / 10 ** places;
@@ -137,7 +139,7 @@ export function neutralFace(frames: FaceFrame[]): FaceFrame | null {
 }
 
 /** Choose the vowel shapes from how far the lips are apart and how wide they are. */
-function readLips([gap, width]: Vec3, neutral: Vec3 | null | undefined) {
+function readLips([gap, width]: Vec3, neutral: Vec3 | null | undefined, smile: number) {
   const [restGap, restWidth] = neutral ?? [0.01, 0.6];
   // Mouthing opens the lips far less than shouting, so small gaps count for more than their share.
   const gapNow = Math.max(0, gap - Math.min(restGap, 0.05) - 0.012);
@@ -148,9 +150,16 @@ function readLips([gap, width]: Vec3, neutral: Vec3 | null | undefined) {
   // Lips half apart without pursing make "eh"; only a really open mouth makes "a".
   const wideOpen = clamp01((apart - 0.35) / 0.4);
   const relaxed = apart * (1 - pursed);
+  // Beyond talking: shouting, laughing, or an "aah".
+  const gape = clamp01((gapNow - 0.22) / 0.25);
+  const flat = 0.5 * spread * (1 - gape);
+  const grin = smile * wideOpen;
   return {
-    open: relaxed * wideOpen * (1 - 0.5 * spread),
-    half: relaxed * (1 - wideOpen) + relaxed * wideOpen * 0.5 * spread,
+    // 0.7 is a clear "a". The rest is kept for gaping; a grin opens the mouth by itself too.
+    open: relaxed * wideOpen * (1 - flat) * (0.7 - 0.1 * grin + 0.3 * gape * (1 - grin)),
+    half: relaxed * (1 - wideOpen) + relaxed * wideOpen * flat,
+    grin: 0.8 * grin,
+    smile: smile * (1 - wideOpen),
     // Pursed lips stick out. The avatar's cannot, so show them as a small round opening.
     round: apart * pursed + 0.3 * pursed * (1 - apart),
     narrow: 0.7 * pursed * (1 - apart),
@@ -191,26 +200,28 @@ export function toFaceKey(face: FaceFrame, neutral: FaceFrame, before: FaceKey):
           ),
         };
       })();
+  const smile = score(1.1, "mouthSmileLeft", "mouthSmileRight");
   const mouth = covered("jawOpen")
     ? before
     : {
         ...(face.lips
-          ? readLips(face.lips, neutral.lips)
+          ? readLips(face.lips, neutral.lips, smile)
           : {
-              open: score(1.4, "jawOpen"),
+              open: score(1, "jawOpen"),
               round: score(1.3, "mouthFunnel"),
               narrow: score(1, "mouthPucker"),
               wide: score(1.3, "mouthStretchLeft", "mouthStretchRight"),
               half: 0,
+              grin: 0,
+              smile,
             }),
-        smile: score(1.1, "mouthSmileLeft", "mouthSmileRight"),
         frown: score(1.5, "mouthFrownLeft", "mouthFrownRight"),
       };
   return {
     browUp: eyes.browUp, browDown: eyes.browDown, browWorried: eyes.browWorried,
     eyesClosed: eyes.eyesClosed, eyesWide: eyes.eyesWide,
     open: mouth.open, round: mouth.round, narrow: mouth.narrow, wide: mouth.wide, half: mouth.half,
-    smile: mouth.smile, frown: mouth.frown, head,
+    grin: mouth.grin, smile: mouth.smile, frown: mouth.frown, head,
   };
 }
 

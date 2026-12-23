@@ -447,11 +447,12 @@ const FACE_SHAPES: Record<Exclude<keyof FaceKey, "head">, { shape: string; stand
   browWorried: { shape: "Fcl_BRW_Sorrow", standard: "sad" },
   eyesClosed: { shape: "", standard: "blink" },
   eyesWide: { shape: "Fcl_EYE_Spread", standard: "surprised" },
-  open: { shape: "Fcl_MTH_A", standard: "aa", strength: 1.25 },
+  open: { shape: "Fcl_MTH_A", standard: "aa", strength: 1.8 },
   round: { shape: "Fcl_MTH_O", standard: "oh", strength: 1.25 },
   narrow: { shape: "", standard: "ou" },
   wide: { shape: "", standard: "ih" },
   half: { shape: "Fcl_MTH_E", standard: "ee", strength: 1.25 },
+  grin: { shape: "Fcl_MTH_Joy", standard: "happy" },
   smile: { shape: "Fcl_MTH_Fun", standard: "relaxed" },
   frown: { shape: "Fcl_MTH_Down", standard: "sad" },
 };
@@ -459,7 +460,10 @@ const FACE_SHAPES: Record<Exclude<keyof FaceKey, "head">, { shape: string; stand
 const FACE_GROUPS: Exclude<keyof FaceKey, "head">[][] = [
   ["browUp", "browDown", "browWorried"],
   ["eyesClosed", "eyesWide"],
-  ["open", "round", "narrow", "wide", "half", "smile", "frown"],
+  // Not "open" and "grin": readLips keeps those in balance, and limiting them shuts the mouth.
+  ["round", "narrow", "wide", "half", "smile", "frown"],
+  ["open"],
+  ["grin"],
 ];
 
 /** The avatar's face and head. */
