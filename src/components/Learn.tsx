@@ -104,6 +104,8 @@ export default function Learn() {
     const next = new Set(learned).add(lessonKey(courseId, which));
     setLearned(next);
     saveLearned(next);
+    // Stay on this sign: without a chosen one, the screen shows the first that is not learned.
+    if (!test) setName(which.name);
   };
 
   const at = lesson ? lessons.findIndex((l) => l.name === lesson.name) : -1;
@@ -333,7 +335,9 @@ export default function Learn() {
                     : "The camera cannot check movement yet, so compare for yourself."
                   : running
                     ? hint
-                    : "Turn on your camera and it tells you when you have it."}
+                    : status === "starting" || status === "loading"
+                      ? "Watch her while your camera gets ready."
+                      : "Turn on your camera and it tells you when you have it."}
             </p>
 
             {test ? (

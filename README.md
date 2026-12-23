@@ -16,6 +16,7 @@ License: MIT.
 - **Sign → Text/Speech.** The camera recognises signs you have trained. **Fix spelling** asks Gemma to fix spacing and spelling. **Speak** reads the sentence aloud with the browser's text-to-speech, and the full-screen button shows it large, also turned around for someone sitting opposite.
 - **The signer copies you.** While you sign or teach, the avatar repeats your movement like a mirror, so you see what the camera sees. On large screens you, the signer and the text stand side by side, and she waits there until the camera is on; on phones press **Show signer copying me** (a large first download).
 - **Speech → Sign.** Type text or dictate it; a 3D avatar performs recorded ASL or USL signs, and fingerspells every other word (see below).
+- **Learn.** The signer shows a sign, you copy it, and the camera says which finger to change until you have it. **Test me** asks the same signs from memory. It teaches every recorded USL or ASL word, and the ASL letters. Movement (words, J and Z) cannot be checked yet: you compare for yourself.
 - **Fails open.** If the API key is missing, the model errors, or the call takes longer than 10 seconds, a local spacing and sentence-case formatter is used instead, so the app never blocks.
 
 ## Tech stack
@@ -109,6 +110,14 @@ grammar.
   reacting to touches. New gestures must not look like signs.
 - The 3D code and the 11 MB character load when **Speech to sign** is first opened. The
   picture is only made less sharp when that really makes it smoother; without WebGL the highlighted letters still work.
+
+### Learning
+
+- `src/lib/handCheck.ts`: compares a hand with how each letter looks to the camera and picks one thing to change.
+  `src/lib/handReadings.ts` holds those readings, worked out from about 1,900 real hands
+  ([asl-now](https://huggingface.co/datasets/sid220/asl-now-fingerspelling), MIT). On hands kept apart for testing, a right
+  letter passed in about 9 of 10 single pictures and a wrong one in about 1 of 60. M, N, S, T and A look alike to a camera.
+- `src/lib/lessons.ts`: the lessons and the sentence that explains each letter. **A fluent signer still needs to review them.**
 
 ### Recording real signs
 

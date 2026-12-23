@@ -29,6 +29,39 @@ const MODELS = {
   face: { file: "face_landmarker.task", size: 3_758_596 },
 };
 
+/**
+ * Width of the pictures for live copying. The models look at even smaller ones, so a larger
+ * picture only takes longer to hand over.
+ */
+const LIVE_WIDTH = 640;
+/**
+ * How long the slower-changing trackers rest, as a share of the time a picture took them. That
+ * leaves the processor to the hands: on a fast computer hardly at all, on a slow one a lot.
+ */
+const REST = { hands: 0, body: 1, face: 3 };
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Waits until the camera shows another picture than the one from `seen`, so none is read twice. */
+const nextPicture = (video: HTMLVideoElement, seen: number) =>
+  new Promise<void>((resolve) => {
+    if (video.currentTime !== seen) return resolve();
+    // A camera that stopped delivers nothing; look again after a while.
+    const timer = setTimeout(resolve, 250);
+    video.requestVideoFrameCallback?.(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+
+type Watch = {
+  /** Called for every new reading of the hands; null when no person is seen. */
+  onFrame: (frame: ClipFrame | null) => void;
+  /** Read fewer pictures, because something else needs the processor more. */
+  easy: () => boolean;
+  signal: AbortSignal;
+};
+
 /** A worker that answers one request at a time. */
 class Tracker {
   private readonly worker = new Worker(new URL("./tracker.worker.ts", import.meta.url), {
@@ -104,6 +137,82 @@ export class FrameReader {
     return result;
   }
 
+  /**
+   * Follow a live camera until `signal` says stop. Every tracker runs at its own speed and the
+   * newest results are combined, so the hands never wait for the slower ones.
+   */
+  watch(video: HTMLVideoElement, options: Watch): Promise<void> {
+    const result = this.queue.then(() => this.watchNow(video, options));
+    this.queue = result.catch(() => {});
+    return result;
+  }
+
+  private async watchNow(video: HTMLVideoElement, { onFrame, easy, signal }: Watch): Promise<void> {
+    const clockStart = this.clock + 1000; // a full second tells the trackers this is a new scene
+    const started = performance.now();
+    let hands: TrackerResult | null = null;
+    let body: TrackerResult | null = null;
+    let face: ClipFrame["face"] = null;
+    let failed = false;
+
+    const follow = async (tracker: Tracker, rest: number, use: (result: TrackerResult | null) => void) => {
+      let time = 0;
+      while (!signal.aborted && !failed) {
+        // A hidden tab gets no new pictures, and need not use the processor.
+        if (video.readyState < 2 || document.hidden) {
+          await pause(200);
+          continue;
+        }
+        const from = performance.now();
+        const shown = video.currentTime;
+        const width = Math.min(LIVE_WIDTH, video.videoWidth);
+        const picture = await createImageBitmap(video, {
+          resizeWidth: width,
+          resizeHeight: Math.round((width * video.videoHeight) / video.videoWidth),
+        });
+        time = Math.max(time + 1, Math.round(clockStart + performance.now() - started));
+        this.clock = Math.max(this.clock, time);
+        const result = await tracker.ask({ picture, time }, [picture]);
+        if (signal.aborted) return;
+        use(result);
+        const share = Math.max(rest, easy() ? 1 : 0);
+        if (share > 0) await pause((performance.now() - from) * share);
+        await nextPicture(video, shown);
+      }
+    };
+    const faceTracker = this.face;
+    const loops = [
+      follow(this.hands, REST.hands, (result) => {
+        hands = result;
+        if (hands && body) onFrame(toFrame(hands, body, face, video.videoWidth / video.videoHeight));
+      }),
+      follow(this.body, REST.body, (result) => {
+        body = result;
+      }),
+      faceTracker &&
+        follow(faceTracker, REST.face, (result) => {
+          face = result?.face
+            ? readFace(
+                result.face.scores,
+                result.face.matrix,
+                result.landmarks[0],
+                hands?.landmarks ?? [],
+                video.videoWidth / video.videoHeight,
+              )
+            : null;
+        }).catch(() => {
+          face = null; // copying goes on without a face
+        }),
+    ];
+    try {
+      await Promise.all(loops);
+    } finally {
+      // One tracker failed: the others must stop too, before anyone else uses them.
+      failed = true;
+      await Promise.allSettled(loops);
+    }
+  }
+
   private async readNow(video: HTMLVideoElement, step: number): Promise<ClipFrame | null> {
     this.clock += Math.max(1, Math.round(step * 1000));
     const aspect = video.videoWidth / video.videoHeight;
@@ -119,21 +228,34 @@ export class FrameReader {
       this.body.ask({ picture: b, time: this.clock }, [b]),
       faceTracker && c ? faceTracker.ask({ picture: c, time: this.clock }, [c]).catch(() => null) : null,
     ]);
-    const world = body?.worldLandmarks[0];
-    const picture = body?.landmarks[0];
-    if (!world || !picture || !hands) return null;
-    const frame: ClipFrame = {
-      t: 0,
-      body: BODY_POINTS.map((n) => toClip(world[n])),
-      left: null,
-      right: null,
-    };
-    assignHands(frame, picture, hands, aspect);
-    frame.face = face?.face
+    if (!hands || !body) return null;
+    const seenFace = face?.face
       ? readFace(face.face.scores, face.face.matrix, face.landmarks[0], hands.landmarks, aspect)
       : null;
-    return frame;
+    return toFrame(hands, body, seenFace, aspect);
   }
+}
+
+/** Put what the trackers saw together; null when no person is seen. */
+function toFrame(
+  hands: TrackerResult,
+  body: TrackerResult,
+  face: ClipFrame["face"],
+  aspect: number,
+): ClipFrame | null {
+  const world = body.worldLandmarks[0];
+  const picture = body.landmarks[0];
+  if (!world || !picture) return null;
+  const frame: ClipFrame = {
+    t: 0,
+    body: BODY_POINTS.map((n) => toClip(world[n])),
+    left: null,
+    right: null,
+    face,
+  };
+  // The wrists come from the hands, so they are up to date even when the body lags behind.
+  assignHands(frame, picture, hands, aspect);
+  return frame;
 }
 
 let shared: Promise<FrameReader> | null = null;

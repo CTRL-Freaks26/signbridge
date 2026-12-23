@@ -170,6 +170,10 @@ details > :last-child { margin-bottom: 1rem; }
 .toggle a:last-child[aria-current] { background: var(--lagoon); color: var(--navy); }
 .nav nav .nav-link { display: flex; align-items: center; padding-inline: 0.2rem; white-space: pre; }
 @media (max-width: 419px) { .nav nav a { font-size: 0.95rem; } }
+@media (max-width: 359px) {
+  .toggle { grid-template-columns: 1fr 1fr; }
+  .nav nav a { font-size: 0.9rem; }
+}
 .nav nav .nav-link[aria-current] { text-decoration: underline; text-decoration-thickness: 3px; text-underline-offset: 0.35em; }
 .nav-more { display: none; }
 
@@ -437,6 +441,7 @@ dialog { border: 0; color: var(--ink); }
   .pane-learn .stage-message .btn { min-height: 3rem; padding-inline: 0.9rem; font-size: 1.0625rem; }
   .pane-learn .stage-message p:not(.stage-title) { font-size: 0.95rem; }
 }
+@media (max-width: 359px) { .pane-learn .stage-message .btn.is-main { padding-inline: 0.5rem; font-size: 0.95rem; } }
 
 /* ---------- Large screens ---------- */
 

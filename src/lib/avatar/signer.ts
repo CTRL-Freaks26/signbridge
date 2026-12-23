@@ -688,10 +688,14 @@ export class Signer {
 
   /**
    * Move part of the way to the newest position on every drawn frame. The camera delivers fewer
-   * pictures than the screen shows; this fills in between and hides tracking jitter.
+   * pictures than the screen shows; this fills in between and hides tracking jitter. Trembling is
+   * small and movement is large, so the further behind the hand is, the faster it catches up.
    */
   private chase(arm: Arm, goal: State | null, dt: number): void {
-    mix(arm.current, arm.current, goal ?? arm.restState(), 1 - Math.exp(-dt * (!goal ? 5 : this.relaxed ? 8 : 14)));
+    let speed = 5;
+    if (goal && this.relaxed) speed = 8;
+    else if (goal) speed = Math.min(16 + 150 * arm.current.wrist.distanceTo(goal.wrist), 45);
+    mix(arm.current, arm.current, goal ?? arm.restState(), 1 - Math.exp(-dt * speed));
   }
 
   private start(left: State, right: State, blend: number, hold: number): void {
