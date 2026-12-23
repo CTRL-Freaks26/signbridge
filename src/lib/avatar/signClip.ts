@@ -23,7 +23,14 @@ export type ClipFrame = {
   right: Vec3[] | null;
 };
 
-export type SignClip = { version: 1; language: SignLanguage; word: string; frames: ClipFrame[] };
+export type SignClip = {
+  version: 1;
+  language: SignLanguage;
+  word: string;
+  frames: ClipFrame[];
+  /** The fingers weave together when the hands meet. Set by the signer: a camera cannot see it. */
+  interlock?: boolean;
+};
 
 export function isSignClip(value: unknown): value is SignClip {
   const c = value as SignClip | null;
@@ -36,6 +43,7 @@ export function isSignClip(value: unknown): value is SignClip {
     c.version === 1 &&
     (c.language === "asl" || c.language === "usl") &&
     typeof c.word === "string" &&
+    (c.interlock === undefined || typeof c.interlock === "boolean") &&
     Array.isArray(c.frames) &&
     c.frames.length > 1 &&
     c.frames.every(

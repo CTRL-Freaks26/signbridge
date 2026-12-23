@@ -19,6 +19,20 @@ export type Motion = {
   times: number[];
   left: ArmKey[] | null;
   right: ArmKey[] | null;
+  /** For every frame, how the hands meet; null while they are apart. */
+  together: (Together | null)[];
+};
+
+/** Hands that touch. Angles alone cannot keep them touching on a body with other proportions. */
+export type Together = {
+  /** 0 = apart, 1 = touching. */
+  strength: number;
+  /** Points of the left and right hand that are close to each other, with weights summing to 1. */
+  pairs: { left: number; right: number; weight: number }[];
+  /** From the right hand's points to the left hand's, in metres. */
+  gap: Vec3;
+  /** 0..1, how far the fingers are woven together. */
+  interlock: number;
 };
 
 const BODY = {
@@ -174,24 +188,91 @@ function armKey({ side, body }: ArmSide, hand: Vec3[], armLength: number): ArmKe
   return { wrist: flip(arr(w)), elbow: flip(arr(e)), hand: readHand(hand.map(flip)) };
 }
 
+/** 1 at or below `near`, 0 at or above `far`, smooth in between. */
+const closeness = (d: number, near: number, far: number) => 1 - THREE.MathUtils.smoothstep(d, near, far);
+
+const wristGap = (body: Vec3[]) => v(body[BODY.left.wrist]).distanceTo(v(body[BODY.right.wrist]));
+/** Wrists this close (metres) while a hand is not seen: it is behind or inside the other one. */
+const HIDDEN_BY_OTHER = 0.25;
+
+/** How the hands meet in one frame, or null when they are apart. */
+function readTogether(
+  body: Vec3[],
+  left: Vec3[],
+  right: Vec3[],
+  interlock: boolean,
+): Together | null {
+  // Hand points are relative to the hand, so put each hand on its wrist.
+  const place = (hand: Vec3[], wrist: number) => {
+    const move = v(body[wrist]).sub(v(hand[0]));
+    return hand.map((p) => v(p).add(move));
+  };
+  const l = place(left, BODY.left.wrist);
+  const r = place(right, BODY.right.wrist);
+  // Compare in the flat picture: the camera sees that precisely, but only guesses depth.
+  const flatGap = (a: THREE.Vector3, b: THREE.Vector3) => Math.hypot(a.x - b.x, a.y - b.y);
+  const nearest = Math.min(...l.flatMap((a) => r.map((b) => flatGap(a, b))));
+  let total = 0;
+  const gap = new THREE.Vector3();
+  const pairs: Together["pairs"] = [];
+  l.forEach((a, i) =>
+    r.forEach((b, j) => {
+      const weight = Math.exp(-(((flatGap(a, b) - nearest) / 0.025) ** 2));
+      if (weight < 0.02) return;
+      total += weight;
+      pairs.push({ left: i, right: j, weight });
+      gap.addScaledVector(a.clone().sub(b), weight);
+    }),
+  );
+  gap.divideScalar(total);
+  // Far apart in depth, one hand only passes in front of the other.
+  const strength = closeness(nearest, 0.04, 0.09) * closeness(Math.abs(gap.z), 0.12, 0.25);
+  const woven = interlock ? closeness(wristGap(body), 0.17, 0.26) : 0;
+  if (strength === 0 && woven === 0) return null;
+  // Two hands are about this thick; more depth than that is a wrong guess, not a gap.
+  gap.z = clamp(gap.z, -0.02, 0.02);
+  // Touching hands are often tracked a few centimetres apart, so close small gaps. The points
+  // are inside the fingers: about 1.5 cm between them is skin on skin.
+  const length = gap.length();
+  if (length > 0.015) gap.setLength(Math.max(length - 0.04, 0.015));
+  for (const p of pairs) p.weight /= total;
+  return { strength, pairs, gap: arr(gap), interlock: woven };
+}
+
 /** Turn a recording into arm positions and hand shapes that fit any avatar. */
 export function toMotion(clip: SignClip): Motion {
   const body = smooth(clip.frames.map((f) => f.body), 1.6);
   // One arm length for the whole clip, so depth noise cannot make the avatar "breathe".
   const armLength =
     median(body.flatMap((b) => SIDES.map((side) => measureArm({ side, body: b })))) || 0.5;
-  const arm = (side: Side): ArmKey[] | null => {
-    const filled = fillGaps(clip.frames.map((f) => f[side]));
-    if (!filled) return null; // hand never clearly seen: a one-handed sign
-    const hands = smooth(filled, 1);
-    return body.map((b, i) => armKey({ side, body: b }, hands[i], armLength));
-  };
+  const filled = { left: fillGaps(clip.frames.map((f) => f.left)), right: fillGaps(clip.frames.map((f) => f.right)) };
+  // Clasped hands often look like ONE hand to the tracker. If the other one is never seen but
+  // its wrist stays close, it is there: give it the mirrored shape. Otherwise the sign is
+  // one-handed, and the unseen arm rests.
+  const hidden = body.filter((b) => wristGap(b) < HIDDEN_BY_OTHER).length > body.length * 0.3;
+  if (hidden) {
+    filled.left ??= filled.right?.map((h) => h.map(mirror)) ?? null;
+    filled.right ??= filled.left?.map((h) => h.map(mirror)) ?? null;
+  }
+  const left = filled.left && smooth(filled.left, 1);
+  const right = filled.right && smooth(filled.right, 1);
+  const arm = (side: Side, hands: Vec3[][] | null) =>
+    hands && body.map((b, i) => armKey({ side, body: b }, hands[i], armLength));
   const times = clip.frames.map((f) => f.t);
-  return { duration: times[times.length - 1], times, left: arm("left"), right: arm("right") };
+  return {
+    duration: times[times.length - 1],
+    times,
+    left: arm("left", left),
+    right: arm("right", right),
+    together: body.map((b, i) =>
+      left && right ? readTogether(b, left[i], right[i], clip.interlock ?? false) : null,
+    ),
+  };
 }
 
 /** Where the arms are right now; null for an arm whose hand the camera cannot see. */
-export type LivePose = { left: ArmKey | null; right: ArmKey | null };
+export type LivePose = { left: ArmKey | null; right: ArmKey | null; together: Together | null };
+export const NO_POSE: LivePose = { left: null, right: null, together: null };
 
 /** Like toMotion, but for frames that are still arriving, so it can only look back. */
 export class LiveMotion {
@@ -202,20 +283,32 @@ export class LiveMotion {
   };
 
   /** `now` in seconds. */
-  next(frame: ClipFrame | null, now: number): LivePose {
-    if (!frame) return { left: null, right: null };
+  next(frame: ClipFrame | null, now: number, interlock: boolean): LivePose {
+    if (!frame) return NO_POSE;
     this.lengths.push(...SIDES.map((side) => measureArm({ side, body: frame.body })));
     this.lengths = this.lengths.slice(-120);
     const armLength = median(this.lengths) || 0.5;
-    const arm = (side: Side): ArmKey | null => {
+    for (const side of SIDES) {
       const seen = frame[side];
       if (seen) this.lastHand[side] = { points: seen, at: now };
+    }
+    const close = wristGap(frame.body) < HIDDEN_BY_OTHER;
+    const hand = (side: Side): Vec3[] | null => {
       const last = this.lastHand[side];
       // Bridge a blink of the tracker. After that, dropping the arm SHOWS the signer that the
       // camera has lost their hand.
-      if (!last || now - last.at > 0.4) return null;
-      return armKey({ side, body: frame.body }, last.points, armLength);
+      if (last && now - last.at <= 0.4) return last.points;
+      const other = frame[side === "left" ? "right" : "left"];
+      if (!close || !other) return null;
+      // Hidden by the other hand, not lost: keep its last shape, or guess a matching one.
+      return last && now - last.at < 5 ? last.points : other.map(mirror);
     };
-    return { left: arm("left"), right: arm("right") };
+    const left = hand("left");
+    const right = hand("right");
+    return {
+      left: left && armKey({ side: "left", body: frame.body }, left, armLength),
+      right: right && armKey({ side: "right", body: frame.body }, right, armLength),
+      together: left && right && readTogether(frame.body, left, right, interlock),
+    };
   }
 }

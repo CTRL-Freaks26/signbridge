@@ -14,7 +14,7 @@ import * as THREE from "three";
 import type { VRM, VRMHumanBoneName } from "@pixiv/three-vrm";
 import { RELAXED, type Finger, type HandPose, type PoseSet, type Vec3 } from "./aslPoses";
 import { SIGN_LEAD_IN_S } from "./signClip";
-import type { ArmKey, LivePose, Motion, Side } from "./signMotion";
+import type { ArmKey, LivePose, Motion, Side, Together } from "./signMotion";
 
 const FINGERS = ["Index", "Middle", "Ring", "Little"] as const;
 const JOINTS = ["Proximal", "Intermediate", "Distal"] as const;
@@ -57,6 +57,15 @@ function mix(out: State, a: State, b: State, t: number): void {
   out.hand.slerpQuaternions(a.hand, b.hand, t);
   out.joints.forEach((q, i) => q.slerpQuaternions(a.joints[i], b.joints[i], t));
 }
+
+/** Fingers bent over the back of the other hand, as when the fingers are woven together. */
+const WOVEN: HandPose = {
+  index: [38, 58, 25],
+  middle: [38, 58, 25],
+  ring: [38, 58, 25],
+  little: [38, 58, 25],
+  thumb: [[0.75, 0.35, 0.55], [0.75, 0.6, 0.2], [0.6, 0.8, 0]],
+};
 
 /** Orientation that points the T-pose hand's fingers along `fingers` with the palm facing `palm`. */
 function handOrientation(fingers: Vec3, palm: Vec3): THREE.Quaternion {
@@ -169,6 +178,71 @@ class Arm {
     };
   }
 
+  /**
+   * Where the 21 points MediaPipe uses are on this avatar's hand (wrist, then thumb to little
+   * finger from base to tip), in avatar space.
+   */
+  points(state: State): THREE.Vector3[] {
+    const out = [state.wrist.clone()];
+    const chain = (first: number) => {
+      const at = state.wrist.clone();
+      const turn = state.hand.clone();
+      let step = new THREE.Vector3();
+      for (let i = first; i < first + 3; i++) {
+        step = this.flip(this.jointNodes[i].position.clone());
+        out.push(at.add(step.clone().applyQuaternion(turn)).clone());
+        turn.multiply(state.joints[i]);
+      }
+      // There is no fingertip bone: the last piece is a little shorter than the one before.
+      out.push(at.add(step.multiplyScalar(0.85).applyQuaternion(turn)).clone());
+    };
+    chain(12); // the thumb is stored last
+    for (let finger = 0; finger < 4; finger++) chain(finger * 3);
+    return out.map((p) => this.flip(p));
+  }
+
+  /**
+   * With a hand in front of the belly, the forearm would cut through the body. Point the elbow
+   * outwards, and return how far the wrist must come forward (0 when it is clear of the body).
+   */
+  clearBody(state: State): number {
+    const { smoothstep } = THREE.MathUtils;
+    const r = this.reach;
+    const below = smoothstep(this.shoulder.y - state.wrist.y, 0.1 * r, 0.3 * r);
+    const beside = smoothstep(Math.abs(state.wrist.x), 0.3 * r, 0.5 * r);
+    const front = this.shoulder.z + 0.45 * r;
+    const risk = below * (1 - beside);
+    // In right-arm space, outwards is always -x.
+    state.elbow.normalize().addScaledVector(X, -0.9 * risk).normalize();
+    return Math.max(0, front - state.wrist.z) * risk;
+  }
+
+  /** Move the wrist by a step given in avatar space. */
+  shift(state: State, by: THREE.Vector3): void {
+    state.wrist.add(this.flip(by.clone()));
+  }
+
+  /** This hand's half of woven fingers. `middle` is between the hands, `along` where they point. */
+  woven(state: State, middle: THREE.Vector3, along: THREE.Vector3): State {
+    const fingers = along.clone().add(X.clone().multiplyScalar(0.55)).normalize();
+    const out: State = {
+      wrist: new THREE.Vector3(),
+      elbow: state.elbow.clone(),
+      hand: handOrientation([fingers.x, fingers.y, fingers.z], [1, 0, 0]),
+      joints: this.jointsFor(WOVEN),
+    };
+    const p = this.points(out).map((q) => this.flip(q));
+    const knuckles = p[5].clone().add(p[9]).add(p[13]).add(p[17]).multiplyScalar(0.25);
+    // Half a finger's width up on one hand and down on the other, so fingers alternate.
+    const pitch = p[5].clone().sub(p[17]).multiplyScalar((this.mirrored ? 1 : -1) / 12);
+    out.wrist
+      .copy(this.flip(middle.clone()))
+      .sub(knuckles)
+      .add(new THREE.Vector3(-0.17 * this.palm, 0, 0))
+      .add(pitch);
+    return out;
+  }
+
   private jointsFor(pose: HandPose): THREE.Quaternion[] {
     const out: THREE.Quaternion[] = [];
     for (const name of ["index", "middle", "ring", "little"] as const) {
@@ -251,6 +325,72 @@ class Arm {
   }
 }
 
+/** Bring hands that touch in the recording together on the avatar. Changes both states. */
+function join(leftArm: Arm, left: State, rightArm: Arm, right: State, together: Together): void {
+  const { strength, pairs, gap, interlock } = together;
+  if (strength > 0) {
+    const l = leftArm.points(left);
+    const r = rightArm.points(right);
+    const now = new THREE.Vector3();
+    for (const p of pairs) now.addScaledVector(l[p.left].clone().sub(r[p.right]), p.weight);
+    // Each hand moves half of the way, so the sign stays where it was made.
+    const half = vec(gap).sub(now).multiplyScalar(strength / 2);
+    leftArm.shift(left, half);
+    rightArm.shift(right, half.clone().negate());
+  }
+  if (interlock > 0) {
+    const l = leftArm.points(left);
+    const r = rightArm.points(right);
+    const middle = l[9].clone().add(r[9]).multiplyScalar(0.5);
+    // Woven fingers point roughly where both hands point on average, without the sideways part.
+    const along = l[9].clone().sub(l[0]).add(r[9].clone().sub(r[0])).setX(0);
+    if (along.length() < leftArm.palm * 0.3) along.set(0, 0.5, 1);
+    along.normalize();
+    mix(left, left, leftArm.woven(left, middle, along), interlock);
+    mix(right, right, rightArm.woven(right, middle, along), interlock);
+  }
+}
+
+/** Fit both arms of one recorded moment to this avatar. */
+function fitPair(
+  leftArm: Arm,
+  leftKey: ArmKey | null,
+  rightArm: Arm,
+  rightKey: ArmKey | null,
+  together: Together | null,
+): { left: State | null; right: State | null } {
+  const left = leftKey && leftArm.recorded(leftKey);
+  const right = rightKey && rightArm.recorded(rightKey);
+  if (left && right && together) join(leftArm, left, rightArm, right, together);
+  const l = left ? leftArm.clearBody(left) : 0;
+  const r = right ? rightArm.clearBody(right) : 0;
+  // Hands that touch come forward together, or this would pull them apart again.
+  const joined = together ? Math.max(together.strength, together.interlock) : 0;
+  const both = Math.max(l, r);
+  if (left) left.wrist.z += l + (both - l) * joined;
+  if (right) right.wrist.z += r + (both - r) * joined;
+  return { left, right };
+}
+
+/**
+ * Fitting looks at one frame at a time, so its corrections can jump between frames. Average each
+ * correction with its neighbours; the recorded movement itself stays as sharp as it was.
+ */
+function steady(fitted: State[], recorded: State[]): void {
+  const moved = fitted.map((s, i) => s.wrist.clone().sub(recorded[i].wrist));
+  const REACH = 3; // frames on each side
+  fitted.forEach((s, i) => {
+    const sum = new THREE.Vector3();
+    let total = 0;
+    for (let k = Math.max(0, i - REACH); k <= Math.min(moved.length - 1, i + REACH); k++) {
+      const weight = REACH + 1 - Math.abs(k - i);
+      sum.addScaledVector(moved[k], weight);
+      total += weight;
+    }
+    s.wrist.copy(recorded[i].wrist).add(sum.divideScalar(total));
+  });
+}
+
 /** A recorded sign fitted to this avatar. */
 type Recording = { times: number[]; rate: number; left: State[] | null; right: State[] | null };
 
@@ -260,6 +400,9 @@ export class Signer {
   private pose: HandPose | null = null;
   private recording: Recording | null = null;
   private live: (() => LivePose) | null = null;
+  /** The live position last worked out, and the arm states that came from it. */
+  private seen: LivePose | null = null;
+  private goals: { left: State | null; right: State | null } = { left: null, right: null };
   private elapsed = 0;
   private blend = REST_BLEND_S;
   private hold = 0;
@@ -300,9 +443,13 @@ export class Signer {
 
   /** Play a recorded sign. `rate` 1 = as recorded, 0.5 = half speed. */
   play(motion: Motion, rate: number): void {
-    const fit = (arm: Arm, keys: ArmKey[] | null) => keys?.map((k) => arm.recorded(k)) ?? null;
-    const left = fit(this.left, motion.left);
-    const right = fit(this.right, motion.right);
+    const fitted = motion.times.map((_, i) =>
+      fitPair(this.left, motion.left?.[i] ?? null, this.right, motion.right?.[i] ?? null, motion.together[i]),
+    );
+    const left = motion.left && fitted.map((f) => f.left!);
+    const right = motion.right && fitted.map((f) => f.right!);
+    if (left) steady(left, motion.left!.map((k) => this.left.recorded(k)));
+    if (right) steady(right, motion.right!.map((k) => this.right.recorded(k)));
     this.pose = null;
     this.repeat = false;
     this.lastChar = "";
@@ -345,8 +492,12 @@ export class Signer {
 
     if (this.live) {
       const pose = this.live();
-      this.chase(left, pose.left, dt);
-      this.chase(right, pose.right, dt);
+      if (pose !== this.seen) {
+        this.seen = pose;
+        this.goals = fitPair(left, pose.left, right, pose.right, pose.together);
+      }
+      this.chase(left, this.goals.left, dt);
+      this.chase(right, this.goals.right, dt);
     } else if (this.recording && after > 0) {
       this.sample(this.recording, after * this.recording.rate);
     } else {
@@ -369,9 +520,8 @@ export class Signer {
    * Move part of the way to the newest position on every drawn frame. The camera delivers fewer
    * pictures than the screen shows; this fills in between and hides tracking jitter.
    */
-  private chase(arm: Arm, key: ArmKey | null, dt: number): void {
-    const goal = key ? arm.recorded(key) : arm.restState();
-    mix(arm.current, arm.current, goal, 1 - Math.exp(-dt * (key ? 14 : 5)));
+  private chase(arm: Arm, goal: State | null, dt: number): void {
+    mix(arm.current, arm.current, goal ?? arm.restState(), 1 - Math.exp(-dt * (goal ? 14 : 5)));
   }
 
   private start(left: State, right: State, blend: number, hold: number): void {

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type { SignClip, SignLanguage } from "../lib/avatar/signClip";
 import type { LivePose } from "../lib/avatar/signMotion";
@@ -15,16 +15,19 @@ import {
 const SignAvatar = lazy(() => import("./SignAvatar"));
 
 const COUNTDOWN = 3;
-const LENGTHS = [3, 5, 8];
+const LENGTHS = [3, 5, 8, 12];
 
 type Phase =
   | { name: "ready" }
   | { name: "countdown"; left: number }
-  | { name: "filming" }
+  | { name: "starting" } // the camera recording has been asked for but has not begun
+  | { name: "filming"; left: number }
   | { name: "tracking"; percent: number }
   | { name: "review"; clip: SignClip };
 
 type Seen = { body: boolean; left: boolean; right: boolean };
+
+const REST: LivePose = { left: null, right: null, together: null };
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -56,7 +59,7 @@ export default function SignRecorder() {
   const [camera, setCamera] = useState<"starting" | "ready" | "none">("starting");
   const [language, setLanguage] = useState<SignLanguage>("usl");
   const [word, setWord] = useState("");
-  const [seconds, setSeconds] = useState(LENGTHS[0]);
+  const [seconds, setSeconds] = useState(5);
   const [phase, setPhase] = useState<Phase>({ name: "ready" });
   const [message, setMessage] = useState("");
   const [saved, setSaved] = useState<SignClip[]>([]);
@@ -67,7 +70,12 @@ export default function SignRecorder() {
   const [live, setLive] = useState(true);
   const [seen, setSeen] = useState<Seen | null>(null); // null while the trackers load
   const [speed, setSpeed] = useState(0); // camera pictures read per second
-  const livePose = useRef<LivePose>({ left: null, right: null });
+  // The camera cannot see how fingers weave together, so the signer says it.
+  const [interlock, setInterlock] = useState(false);
+  const interlockRef = useRef(interlock);
+  interlockRef.current = interlock;
+  const filmingRef = useRef(false);
+  const livePose = useRef<LivePose>(REST);
   const [liveItem] = useState<SignItem>(() => ({ kind: "live", read: () => livePose.current }));
   // Reading a recording needs the trackers, and in review the avatar shows the recording.
   const copying =
@@ -97,7 +105,7 @@ export default function SignRecorder() {
         const frame = await reader.read(video, (now - last) / 1000);
         last = now;
         if (stopped) return;
-        livePose.current = motion.next(frame, now / 1000);
+        livePose.current = motion.next(frame, now / 1000, interlockRef.current);
         const next: Seen = { body: !!frame, left: !!frame?.left, right: !!frame?.right };
         // Re-render only when something changed, not for every camera picture.
         if (JSON.stringify(next) !== shown) {
@@ -110,8 +118,10 @@ export default function SignRecorder() {
           counted = 0;
           countedFrom = now;
         }
-        // Never faster than the camera.
-        await wait(Math.max(0, 33 - (performance.now() - now)));
+        // Never faster than the camera. While filming, rest as long as each reading took: the
+        // recording needs the processor more than the live copy does.
+        const took = performance.now() - now;
+        await wait(Math.max(filmingRef.current ? took : 0, 33 - took));
       }
     };
     run().catch((err) => {
@@ -122,7 +132,7 @@ export default function SignRecorder() {
     });
     return () => {
       stopped = true;
-      livePose.current = { left: null, right: null };
+      livePose.current = REST;
     };
   }, [copying]);
 
@@ -173,7 +183,7 @@ export default function SignRecorder() {
       });
       if (!mounted.current) return;
       setMessage(summary(clip, filmed));
-      setPhase({ name: "review", clip });
+      setPhase({ name: "review", clip: interlockRef.current ? { ...clip, interlock: true } : clip });
     } catch (err) {
       if (!mounted.current) return;
       setMessage(err instanceof Error ? err.message : "The sign could not be read. Try again.");
@@ -196,13 +206,27 @@ export default function SignRecorder() {
       const parts: Blob[] = [];
       recorder.ondataavailable = (ev) => parts.push(ev.data);
       const stopped = new Promise((r) => (recorder.onstop = r));
+      // On a busy computer the recording begins seconds after start(). Counting from start()
+      // then cuts the sign short, so wait until it has really begun.
+      const begun = new Promise((r) => (recorder.onstart = r));
+      filmingRef.current = true;
+      setPhase({ name: "starting" });
       recorder.start();
-      setPhase({ name: "filming" });
-      await wait(seconds * 1000);
+      await Promise.race([begun, stopped]);
+      const from = performance.now();
+      for (let left = seconds; left > 0 && recorder.state !== "inactive"; ) {
+        if (!mounted.current) return;
+        setPhase({ name: "filming", left });
+        // Aim at the clock, so late timers do not add up.
+        await wait(Math.max(0, from + (seconds - left + 1) * 1000 - performance.now()));
+        left--;
+      }
+      filmingRef.current = false;
       if (recorder.state !== "inactive") recorder.stop();
       await stopped;
       if (mounted.current) await track(new Blob(parts, { type: recorder.mimeType }));
     } catch {
+      filmingRef.current = false;
       if (!mounted.current) return;
       setMessage("This browser could not record from the camera. Try Chrome or Edge.");
       setPhase({ name: "ready" });
@@ -228,12 +252,12 @@ export default function SignRecorder() {
   };
 
   const busy = phase.name !== "ready";
-  const avatarItem: SignItem | null =
-    phase.name === "review"
-      ? { kind: "sign", label: phase.clip.word, clip: phase.clip }
-      : copying
-        ? liveItem
-        : null;
+  const reviewed = phase.name === "review" ? phase.clip : null;
+  const reviewItem = useMemo<SignItem | null>(
+    () => reviewed && { kind: "sign", label: reviewed.word, clip: reviewed },
+    [reviewed],
+  );
+  const avatarItem = reviewed ? reviewItem : copying ? liveItem : null;
   const named = signKey(word) !== "";
   const exists = saved.some((c) => c.language === language && signKey(c.word) === signKey(word));
 
@@ -262,8 +286,11 @@ export default function SignRecorder() {
             {phase.name === "countdown" && (
               <div className="camera-count" role="status">{phase.left}</div>
             )}
+            {phase.name === "starting" && (
+              <div className="camera-live" role="status">Wait…</div>
+            )}
             {phase.name === "filming" && (
-              <div className="camera-live" role="status">● Sign now</div>
+              <div className="camera-live" role="status">● Sign now ({phase.left})</div>
             )}
           </div>
 
@@ -356,6 +383,21 @@ export default function SignRecorder() {
               paused={phase.name === "tracking"}
             />
           </Suspense>
+          {phase.name !== "tracking" && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={reviewed ? (reviewed.interlock ?? false) : interlock}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setInterlock(on);
+                  // In review the avatar performs the sign again with the change.
+                  if (reviewed) setPhase({ name: "review", clip: { ...reviewed, interlock: on } });
+                }}
+              />
+              Weave my fingers together when my hands meet
+            </label>
+          )}
           {phase.name === "tracking" && (
             <>
               <p role="status">Reading the movement… This can take up to a minute.</p>

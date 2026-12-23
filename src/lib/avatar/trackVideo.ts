@@ -12,7 +12,7 @@ import { trimClip } from "./signMotion";
 /** Frames per second to track. Fast signs blur below about 20. */
 const FPS = 25;
 /** Longer videos are cut: this is for single signs. */
-export const MAX_SECONDS = 8;
+export const MAX_SECONDS = 12;
 
 function once(video: HTMLVideoElement, event: string): Promise<void> {
   return new Promise((resolve, reject) => {
