@@ -1,10 +1,10 @@
 import { Body, Controller, Get, Header, Headers, HttpCode, HttpException, HttpStatus, Ip, Post, Res } from "@nestjs/common";
 import type { Response } from "express";
-import { LOCALES, TtsService, type SpeechLanguage } from "./tts.service";
+import { LANGUAGES, TtsService, type SpeechLanguage } from "./tts.service";
 
 /** Longest text spoken at once. The Speak button reads a transcript, which is short. */
-export const MAX_SPEECH_CHARS = 1000;
-/** Each address may ask this often per minute, so nobody can use up the month for everyone. */
+export const MAX_SPEECH_CHARS = 500;
+/** Each address may ask this often per minute, so nobody can keep the voice busy for everyone. */
 export const PER_MINUTE = 20;
 
 const reject = (status: HttpStatus, error: string) => new HttpException({ error }, status);
@@ -18,8 +18,8 @@ function readInput(body: unknown): { text: string; language: SpeechLanguage; rat
   if (text.length > MAX_SPEECH_CHARS) {
     throw reject(HttpStatus.BAD_REQUEST, `text must be at most ${MAX_SPEECH_CHARS} characters.`);
   }
-  if (typeof language !== "string" || !(language in LOCALES)) {
-    throw reject(HttpStatus.BAD_REQUEST, `language must be one of ${Object.keys(LOCALES).join(", ")}.`);
+  if (typeof language !== "string" || !(LANGUAGES as readonly string[]).includes(language)) {
+    throw reject(HttpStatus.BAD_REQUEST, `language must be one of ${LANGUAGES.join(", ")}.`);
   }
   if (typeof rate !== "number" || !(rate >= 0.5 && rate <= 2)) {
     throw reject(HttpStatus.BAD_REQUEST, "rate must be a number from 0.5 to 2.");
@@ -44,13 +44,11 @@ export class TtsController {
     return true;
   }
 
-  /** Whether the natural voice can be used now, and how many characters are left this month. */
+  /** Whether the natural voice is set up on this server. */
   @Get("tts")
   @Header("Cache-Control", "no-store")
   status() {
-    const ready = Boolean(process.env.GOOGLE_TTS_API_KEY?.trim());
-    const left = this.tts.remaining();
-    return { available: ready && left > 0, remaining: left };
+    return { available: this.tts.url() !== null };
   }
 
   @Post("tts")

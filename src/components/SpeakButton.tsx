@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { isResting, naturalSpeech } from "../lib/naturalVoice";
+import { naturalSpeech } from "../lib/naturalVoice";
 import { Dropdown } from "./ui/Dropdown";
 import { Icon } from "./ui/Icon";
 import { Sheet } from "./ui/Sheet";
@@ -20,7 +20,7 @@ function savedKind(): VoiceKind {
 export default function SpeakButton({ text }: { text: string }) {
   const [speaking, setSpeaking] = useState(false);
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
-  /** Natural: Google's HD voice through our server. Device: the voice this phone or computer has. */
+  /** Natural: Kokoro on our own server. Device: the voice this phone or computer has. */
   const [kind, setKind] = useState<VoiceKind>(savedKind);
   /** Empty: let the device choose. The first voice in the list can be any language. */
   const [voiceName, setVoiceName] = useState("");
@@ -92,11 +92,7 @@ export default function SpeakButton({ text }: { text: string }) {
     if (controller.signal.aborted) return; // Stop was pressed while it loaded
     loading.current = null;
     if ("failed" in result) {
-      setNote(
-        result.failed === "monthly-limit"
-          ? "The natural voice is resting until next month, so this device's voice is speaking."
-          : "The natural voice could not be reached, so this device's voice is speaking.",
-      );
+      setNote("The natural voice could not be reached, so this device's voice is speaking.");
       return speakOnDevice(words);
     }
     setNote("");
@@ -134,9 +130,7 @@ export default function SpeakButton({ text }: { text: string }) {
         />
         <p className="hint">
           {kind === "natural"
-            ? isResting()
-              ? "The natural voice is resting until next month. Until then this device's voice speaks."
-              : "A lifelike voice from Google. Only the words are sent. If it can't be reached, this device's voice speaks instead."
+            ? "A lifelike voice from SignBridge's own server; your words go nowhere else. If it can't be reached, this device's voice speaks instead."
             : "Works offline. How natural it sounds depends on the device."}
         </p>
         {kind === "device" && synth && (

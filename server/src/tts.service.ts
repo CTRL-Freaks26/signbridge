@@ -1,57 +1,56 @@
 import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { createHash } from "node:crypto";
-import { MonthlyUsage } from "./tts.usage";
 
-/** Google's free tier for Chirp 3 HD voices is 1,000,000 characters a month; stop well before. */
-export const DEFAULT_MONTHLY_LIMIT = 900_000;
-/** The languages the app speaks, and the Google locale used for each. */
-export const LOCALES = { "en-US": "en-US", "en-GB": "en-GB", sw: "sw-KE" } as const;
-export type SpeechLanguage = keyof typeof LOCALES;
-/** A Chirp 3 HD voice name; the same names exist in every language. */
-const DEFAULT_VOICE = "Kore";
-const SYNTHESIZE_URL = "https://texttospeech.googleapis.com/v1/text:synthesize";
-export const TIMEOUT_MS = 9_000;
+/**
+ * The natural voice: Kokoro, an open-source voice that runs on our own Dokploy server (for example
+ * Dokploy's Kokoro template, which runs Kokoro-FastAPI). It is reached only on Dokploy's internal
+ * network, so nobody outside can use it, and nothing leaves our server. Kokoro-FastAPI answers the
+ * OpenAI-style POST /v1/audio/speech.
+ *
+ * KOKORO_URL is its address inside Dokploy, such as http://signbridge-kokoro-abc123:8880.
+ */
+export const LANGUAGES = ["en-US", "en-GB", "sw"] as const;
+export type SpeechLanguage = (typeof LANGUAGES)[number];
+/** Kokoro's most natural voices: American and British English. It has no Swahili voice. */
+const DEFAULT_VOICES: Record<SpeechLanguage, string | null> = { "en-US": "af_heart", "en-GB": "bf_emma", sw: null };
+/** The server has one processor: a sentence takes a few seconds, so wait a while, but not for ever. */
+export const TIMEOUT_MS = 20_000;
+/** At most this many voices are made at once; more get the device voice instead of a long wait. */
+export const AT_ONCE = 2;
 
-/** Audio kept in memory so repeats are free: at most this many clips and this many bytes. */
+/** Audio kept in memory so repeats are instant: at most this many clips and this many bytes. */
 const CACHE_CLIPS = 300;
 const CACHE_BYTES = 30 * 1024 * 1024;
 
-const fail = (status: HttpStatus, error: string, extra: Record<string, unknown> = {}) =>
-  new HttpException({ error, ...extra }, status);
+const fail = (status: HttpStatus, error: string) => new HttpException({ error }, status);
 
 @Injectable()
 export class TtsService {
   private readonly logger = new Logger(TtsService.name);
-  private readonly usage = new MonthlyUsage(
-    process.env.TTS_USAGE_FILE === "" ? null : (process.env.TTS_USAGE_FILE ?? "data/tts-usage.json"),
-  );
   private readonly cache = new Map<string, Buffer>();
   private cacheBytes = 0;
-  /** The same text asked for twice at once is fetched and counted once. */
+  /** The same text asked for twice at once is made once. */
   private readonly waiting = new Map<string, Promise<Buffer>>();
+  private busy = 0;
 
-  limit(): number {
-    const fromEnv = Number(process.env.TTS_MONTHLY_LIMIT);
-    // Never above Google's free million, whatever the setting says.
-    return Number.isFinite(fromEnv) && fromEnv > 0 ? Math.min(fromEnv, 1_000_000) : DEFAULT_MONTHLY_LIMIT;
+  /** The Kokoro address, without a trailing slash, or null when it is not set up. */
+  url(): string | null {
+    const url = process.env.KOKORO_URL?.trim().replace(/\/+$/, "");
+    return url && /^https?:\/\//.test(url) ? url : null;
   }
 
-  voiceName(language: SpeechLanguage): string {
-    const voice = (process.env.TTS_VOICE ?? "").trim();
-    return `${LOCALES[language]}-Chirp3-HD-${/^[A-Za-z]+$/.test(voice) ? voice : DEFAULT_VOICE}`;
-  }
-
-  /** What is left this month, for the browser to show. */
-  remaining(): number {
-    return Math.max(0, this.limit() - this.usage.count());
+  voiceFor(language: SpeechLanguage): string | null {
+    const fromEnv = (language === "en-GB" ? process.env.KOKORO_VOICE_GB : language === "en-US" ? process.env.KOKORO_VOICE : "")?.trim();
+    return fromEnv && /^[a-z]{2}_[a-z]+$/.test(fromEnv) ? fromEnv : DEFAULT_VOICES[language];
   }
 
   /** MP3 audio for the text. Throws an HttpException with { error } on any failure. */
   async speak(text: string, language: SpeechLanguage, rate: number): Promise<Buffer> {
-    const key = process.env.GOOGLE_TTS_API_KEY?.trim();
-    if (!key) throw fail(HttpStatus.SERVICE_UNAVAILABLE, "The natural voice is not set up on the server.");
+    const url = this.url();
+    if (!url) throw fail(HttpStatus.SERVICE_UNAVAILABLE, "The natural voice is not set up on the server.");
+    const voice = this.voiceFor(language);
+    if (!voice) throw fail(HttpStatus.SERVICE_UNAVAILABLE, "The natural voice does not speak this language yet.");
 
-    const voice = this.voiceName(language);
     const id = createHash("sha256").update(`${voice}|${rate}|${text}`).digest("hex");
     const cached = this.cache.get(id);
     if (cached) {
@@ -62,29 +61,26 @@ export class TtsService {
     }
     const already = this.waiting.get(id);
     if (already) return already;
+    if (this.busy >= AT_ONCE) throw fail(HttpStatus.SERVICE_UNAVAILABLE, "The natural voice is busy.");
 
-    // Count before sending: Google bills the characters whether or not we use the answer.
-    if (!this.usage.take(text.length, this.limit())) {
-      throw fail(HttpStatus.TOO_MANY_REQUESTS, "The natural voice has reached this month's limit.", { reason: "monthly-limit" });
-    }
-    const job = this.fetchAudio(key, text, language, voice, rate).finally(() => this.waiting.delete(id));
+    this.busy++;
+    const job = this.fetchAudio(url, text, voice, rate).finally(() => {
+      this.busy--;
+      this.waiting.delete(id);
+    });
     this.waiting.set(id, job);
     const audio = await job;
     this.remember(id, audio);
     return audio;
   }
 
-  private async fetchAudio(key: string, text: string, language: SpeechLanguage, voice: string, rate: number) {
+  private async fetchAudio(url: string, text: string, voice: string, rate: number): Promise<Buffer> {
     let response: Response;
     try {
-      response = await fetch(SYNTHESIZE_URL, {
+      response = await fetch(`${url}/v1/audio/speech`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": key },
-        body: JSON.stringify({
-          input: { text },
-          voice: { languageCode: LOCALES[language], name: voice },
-          audioConfig: { audioEncoding: "MP3", speakingRate: rate },
-        }),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "kokoro", input: text, voice, response_format: "mp3", speed: rate, stream: false }),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch (err) {
@@ -92,15 +88,12 @@ export class TtsService {
       throw fail(timedOut ? HttpStatus.GATEWAY_TIMEOUT : HttpStatus.BAD_GATEWAY, "The voice service did not answer.");
     }
     if (!response.ok) {
-      // Log the status only: Google's error text can echo request details.
-      this.logger.warn(`Text-to-Speech answered ${response.status}`);
+      this.logger.warn(`Kokoro answered ${response.status}`);
       throw fail(HttpStatus.BAD_GATEWAY, "The voice service failed.");
     }
-    const data = (await response.json().catch(() => null)) as { audioContent?: unknown } | null;
-    if (typeof data?.audioContent !== "string" || !data.audioContent) {
-      throw fail(HttpStatus.BAD_GATEWAY, "The voice service sent no audio.");
-    }
-    return Buffer.from(data.audioContent, "base64");
+    const audio = Buffer.from(await response.arrayBuffer());
+    if (audio.length < 100) throw fail(HttpStatus.BAD_GATEWAY, "The voice service sent no audio.");
+    return audio;
   }
 
   private remember(id: string, audio: Buffer) {
