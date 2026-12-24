@@ -19,14 +19,14 @@ License: MIT.
 - **Speech → Sign.** Type text or dictate it; a 3D avatar performs recorded ASL or USL signs, and fingerspells every other word (see below).
 - **Learn.** The signer shows a sign, you copy it, and the camera says which finger to change until you have it. **Test me** asks the same signs from memory. It teaches every recorded USL or ASL word, and the ASL letters. For J and Z it follows the fingertip that draws them (`src/lib/moveCheck.ts`). Words cannot be checked yet: you compare for yourself.
 - **Reset.** Puts the demo back to a first visit: deletes everything saved in this browser, after asking and offering a copy.
-- **Fails open.** If the API key is missing, the model errors, or the call takes longer than 10 seconds, a local spacing and sentence-case formatter is used instead, so the app never blocks.
+- **Fails open.** If the server has no API key, the route is not running, the model errors, or the call takes longer than 10 seconds, a local spacing and sentence-case formatter is used instead, so the app never blocks.
 
 ## Tech stack
 
 - React, TypeScript, and Vite
 - MediaPipe hand landmarks and a small in-browser KNN classifier
 - Google Generative Language API (`generateContent`) for Gemma
-- Vercel for static hosting of the Vite build
+- Vercel for static hosting of the Vite build, plus one serverless function (`api/gemma.ts`) that holds the Gemma key
 
 ## Design
 
@@ -44,25 +44,33 @@ Requires Node 20+ and [pnpm](https://pnpm.io).
 
 ```bash
 pnpm install
-cp .env.example .env
 pnpm dev        # http://localhost:5173 (camera needs localhost or https)
 pnpm build      # type-check + production build
 ```
 
-Put a demo key in `.env`. Do not commit that file.
+`pnpm dev` runs without Gemma: **Fix spelling** uses the local formatter. To try Gemma locally,
+run the app with the server route through the Vercel CLI:
 
 ```bash
-VITE_GEMMA_API_KEY=your-demo-key
-VITE_GEMMA_MODEL=gemma-4-26b-a4b-it
+cp .env.example .env   # then put a key in .env; never commit that file
+vercel dev
 ```
 
-`VITE_` values are visible in the browser. The default model id is `gemma-4-26b-a4b-it` (`gemma-4-31b-it` is also available).
-If Google responds that the model is retired, set `VITE_GEMMA_MODEL` to a current Gemma
-id on the same API. The path does not change.
+```bash
+GEMMA_API_KEY=your-key
+GEMMA_MODEL=gemma-4-26b-a4b-it
+```
 
-There is no separate hackathon base URL in this repository. Requests go to:
+The key is read only by the serverless function in `api/gemma.ts`, never by the browser. Do not
+give it a `VITE_` prefix: Vite puts every `VITE_` value into the public JavaScript.
 
-`https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`
+The browser calls `POST /api/gemma` with `{ "task": "clean" | "simplify", "text": "..." }`. The
+route checks the input (JSON only, text up to 2,000 characters, body up to 8 KB), adds the prompt on
+the server, and calls
+`https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`.
+
+The default model id is `gemma-4-26b-a4b-it` (`gemma-4-31b-it` is also available). If Google
+responds that the model is retired, set `GEMMA_MODEL` to a current Gemma id on the same API.
 
 `simplifyForSign()` in `src/lib/gemma.ts` rewrites a transcript into short sentences.
 The speech-to-sign panel can call it when that work lands.
@@ -168,7 +176,7 @@ To avoid merge conflicts, only edit files you own. Change `src/types.ts` by team
 | `src/components/SpeechToSign.tsx`    | Teammate B   | Speech recognition and ASL letter cards    |
 | `src/components/SignAvatar.tsx`, `src/components/SignRecorder.tsx`, `src/lib/avatar/`, `src/signs/` | Sign engine | 3D avatar and recorded signs |
 | `src/components/SpeakButton.tsx`     | Teammate B   | Text-to-speech button                      |
-| `src/lib/gemma.ts`                   | Teammate C   | `cleanTranscript` (Gemma + local fallback) and `simplifyForSign` |
+| `src/lib/gemma.ts`, `api/gemma.ts`   | Teammate C   | `cleanTranscript` (Gemma + local fallback) and `simplifyForSign`; server route that holds the key |
 | `src/App.tsx`, `src/App.css`         | Teammate C   | Header, tabs, cleanup panel, speak         |
 | `README.md`, `CONTRIBUTING.md`, `.env.example`, `vercel.json` | Teammate C | Docs and deploy config          |
 | `src/index.css`, `src/main.tsx`      | Shared       | Coordinate before editing                  |
@@ -193,26 +201,26 @@ type Prediction = { label: string; confidence: number };
 
 ## Deploy on Vercel
 
-`vercel.json` builds with `pnpm build`, publishes `dist`, and rewrites unknown paths to
-`index.html` so a refresh still loads the app.
+`vercel.json` builds with `pnpm build`, publishes `dist`, and rewrites unknown paths (except
+`/api/`) to `index.html` so a refresh still loads the app.
 
 1. Push this repository to GitHub.
 2. Sign in at [vercel.com](https://vercel.com) and choose **Add New → Project**.
 3. Import the repository. Vercel should detect pnpm from `pnpm-lock.yaml`.
 4. Framework preset: **Vite**. Build command: `pnpm build`. Output directory: `dist`.
-5. Add environment variables before the first deploy:
-   - `VITE_GEMMA_API_KEY` — demo key only. It will be inside the public JavaScript.
-   - `VITE_GEMMA_MODEL` — optional. Defaults to `gemma-4-26b-a4b-it` if unset.
-6. Click **Deploy**. Open the production URL, train or type a short transcript, and press **Clean up with AI**.
-7. For a later production pass, stop putting the key in `VITE_GEMMA_API_KEY`. Add a serverless route that calls Gemma and change `src/lib/gemma.ts` to call that route.
+5. Add environment variables before the first deploy (no `VITE_` prefix, so they stay on the server):
+   - `GEMMA_API_KEY` — the Gemma key. Only `api/gemma.ts` reads it.
+   - `GEMMA_MODEL` — optional. Defaults to `gemma-4-26b-a4b-it` if unset.
+6. Click **Deploy**. Open the production URL, train or type a short transcript, and press **Fix spelling**.
+7. If an older deploy had `VITE_GEMMA_API_KEY`, delete that variable and rotate the key: it was public.
 
 Command-line deploy:
 
 ```bash
 npm install -g vercel
 vercel login
-vercel env add VITE_GEMMA_API_KEY
-vercel env add VITE_GEMMA_MODEL
+vercel env add GEMMA_API_KEY
+vercel env add GEMMA_MODEL
 vercel
 vercel --prod
 ```

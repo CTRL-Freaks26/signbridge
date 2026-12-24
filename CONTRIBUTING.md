@@ -14,7 +14,7 @@ Teaching signs lives in `src/components/TeachSigns.tsx`.
 3. After the short "get ready" pause, hold the sign steady. Repeat 2–3 times per sign, shifting distance and tilt a little.
 4. Use the same number of hands while training that you will use when signing. One-handed signs are recorded with one hand in view. Two-handed signs need both hands in view.
 5. Sign normally. A label held steady with enough confidence is appended to the transcript.
-6. Press **Fix spelling**. Spaced letters should come back as a sentence. If the key is missing or Gemma fails, a locally formatted version of the transcript must still appear.
+6. Press **Fix spelling**. Spaced letters should come back as a sentence. If the server has no key, the route is not running, or Gemma fails, a locally formatted version of the transcript must still appear.
 
 Do not commit camera recordings of someone's face. Export a dataset with **Export** if you want to share samples, and do not put API keys in that file.
 
