@@ -6,6 +6,7 @@ import { FEATURE_LENGTH, normalizeHands } from "../lib/normalize";
 import { ASL_CONFIDENCE, loadAslReader, spellingHand, type AslReader } from "../lib/aslReader";
 import { predict } from "../lib/knn";
 import { MoveFollower } from "../lib/moveCheck";
+import { loadKnownSigns, MOST_LETTERS, SignSpotter } from "../lib/signSpotter";
 
 // ---------------------------------------------------------------------------
 // Tuning constants. They are all in one place because you WILL want to tweak them.
@@ -48,6 +49,16 @@ const AFTER_DRAWING_MS = 1000;
 export const SAMPLES_KEY = "signbridge.samples.v2";
 /** The text so far survives a visit to the recorder, which needs the camera for itself. */
 const TRANSCRIPT_KEY = "signbridge.transcript";
+
+/** Whether recorded words are read as whole signs. On until someone turns it off. */
+const WORDS_KEY = "signbridge.words";
+function wordsChoice(): boolean {
+  try {
+    return localStorage.getItem(WORDS_KEY) !== "off";
+  } catch {
+    return true; // storage can be blocked
+  }
+}
 
 /** Whether the ASL letters are read without being taught. On until someone turns it off. */
 const ASL_KEY = "signbridge.asl";
@@ -183,6 +194,35 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       aslRef.current = null;
     };
   }, [asl, running]);
+  // ---- Whole signs: every word recorded in the recorder ----
+  const [words, setWords] = useState(wordsChoice);
+  /** How many recorded words can be read; null while they load. */
+  const [knownWords, setKnownWords] = useState<number | null>(null);
+  const spotterRef = useRef<SignSpotter | null>(null);
+  useEffect(() => {
+    if (!words || !running) return;
+    let left = false;
+    loadKnownSigns()
+      .then((known) => {
+        if (left) return;
+        spotterRef.current = known.length > 0 ? new SignSpotter(known) : null;
+        setKnownWords(known.length);
+      })
+      .catch((err) => console.warn("SignBridge: the recorded words could not be loaded.", err));
+    return () => {
+      left = true;
+      spotterRef.current = null;
+    };
+  }, [words, running]);
+  const chooseWords = useCallback((on: boolean) => {
+    setWords(on);
+    try {
+      localStorage.setItem(WORDS_KEY, on ? "on" : "off");
+    } catch {
+      /* storage can be blocked; the choice then lasts until the page closes */
+    }
+  }, []);
+
   const chooseAsl = useCallback((on: boolean) => {
     setAsl(on);
     try {
@@ -262,6 +302,8 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
     let handMissingFrames = 0;
     let shownPrediction: Prediction | null = null; // what the UI currently displays
     let lastTyped = { label: "", at: 0 };
+    /** During a whole-sign try: what was typed meanwhile, so a recognised word can replace it. */
+    let tryTyped = { commits: 0, chars: 0 };
     /** While a letter is held: every label considered, summed over the frames, and how many frames. */
     let holdVotes = new Map<string, number>();
     let holdFrames = 0;
@@ -292,6 +334,10 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
         now - lastTyped.at < ON_THE_WAY_MS &&
         (TYPED_ON_THE_WAY[label] ?? "").includes(lastTyped.label);
       const old = lastTyped.label;
+      tryTyped = {
+        commits: tryTyped.commits + 1,
+        chars: tryTyped.chars + text.length - (replace && tryTyped.chars >= old.length ? old.length : 0),
+      };
       setTranscript((t) => {
         const cut = replace && t.endsWith(old);
         const kept = guessesRef.current.slice(0, cut ? t.length - old.length : t.length);
@@ -301,6 +347,38 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       lastTyped = { label, at: now };
       // The signer looks at the other person, not at the screen: let them feel it.
       navigator.vibrate?.(30);
+    };
+
+    /** A whole sign was read: it takes the place of the letters typed during the try. */
+    const typeWord = (word: string, typed: { commits: number; chars: number }) => {
+      const text = `${word.toUpperCase()} `;
+      setTranscript((t) => {
+        const keep = typed.chars <= t.length ? t.length - typed.chars : t.length;
+        let base = t.slice(0, keep);
+        if (base !== "" && !base.endsWith(" ")) base += " ";
+        guessesRef.current = [
+          ...guessesRef.current.slice(0, keep),
+          ...Array.from({ length: base.length - keep + text.length }, () => null),
+        ];
+        return base + text;
+      });
+      lastTyped = { label: "", at: 0 };
+      lastCommitted = null;
+      navigator.vibrate?.([30, 60, 30]);
+    };
+
+    /** Feeds the whole-sign reader. Runs before the letters, so the try starts before they type. */
+    const handleWords = (hands: Landmark[][], aspect: number, now: number) => {
+      const spotter = spotterRef.current;
+      if (!spotter || !typingRef.current) return;
+      const before = spotter.isWatching();
+      const step = spotter.next(hands, aspect, now / 1000);
+      if (!before && spotter.isWatching()) tryTyped = { commits: 0, chars: 0 };
+      if (!step.done) return;
+      const typed = tryTyped;
+      tryTyped = { commits: 0, chars: 0 };
+      // Many letters in one try is fingerspelling; leave it to the letters.
+      if (step.read && typed.commits <= MOST_LETTERS) typeWord(step.read.word, typed);
     };
 
     /** Training capture: runs instead of recognition while a recording is active. */
@@ -483,7 +561,9 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
         holdRef.current = 0;
         handleRecording(rec, features, now);
       } else {
-        handleRecognition(features, landmarksRef.current, video.videoWidth / video.videoHeight, now);
+        const aspect = video.videoWidth / video.videoHeight;
+        handleWords(landmarksRef.current, aspect, now);
+        handleRecognition(features, landmarksRef.current, aspect, now);
       }
     };
 
@@ -632,6 +712,10 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
     /** The ASL letters are read without being taught. */
     asl,
     chooseAsl,
+    /** Recorded words are read as whole signs. */
+    words,
+    chooseWords,
+    knownWords,
     videoRef,
     status,
     progress,

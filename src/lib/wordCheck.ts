@@ -178,30 +178,53 @@ const mirrored = (steps: Step[]): Step[] =>
 
 /** Dynamic time warping: the cheapest way to line the two up, as an average per step. */
 function warp(a: Step[], b: Step[]): Cost {
-  const n = a.length;
   const m = b.length;
-  // Each cell keeps the cheapest total so far, its parts, and how many steps it took.
-  const cells = Array.from({ length: n + 1 }, () =>
-    Array.from({ length: m + 1 }, () => ({ total: Infinity, shape: 0, path: 0, steps: 0 })),
-  );
-  cells[0][0].total = 0;
-  for (let i = 1; i <= n; i++) {
+  // Two rows of cells at a time, in plain number arrays: this runs for every recorded word.
+  // Each cell keeps the cheapest sum so far, its two parts, and how many steps it took.
+  let sum = new Float64Array(m + 1).fill(Infinity);
+  let shape = new Float64Array(m + 1);
+  let path = new Float64Array(m + 1);
+  let steps = new Float64Array(m + 1);
+  sum[0] = 0;
+  let nSum = new Float64Array(m + 1);
+  let nShape = new Float64Array(m + 1);
+  let nPath = new Float64Array(m + 1);
+  let nSteps = new Float64Array(m + 1);
+  const mean = (t: number, n: number) => t / (n || 1);
+  for (let i = 1; i <= a.length; i++) {
+    nSum.fill(Infinity);
+    nSum[0] = Infinity;
     for (let j = 1; j <= m; j++) {
       const here = stepCost(a[i - 1], b[j - 1]);
-      const from = [cells[i - 1][j - 1], cells[i - 1][j], cells[i][j - 1]].reduce((x, y) =>
-        y.total / (y.steps || 1) < x.total / (x.steps || 1) ? y : x,
-      );
-      const add = total(here);
-      cells[i][j] = {
-        total: from.total + add,
-        shape: from.shape + here.shape,
-        path: from.path + here.path,
-        steps: from.steps + 1,
-      };
+      // The three ways in: diagonal, from above, from the left. The lowest average wins.
+      let from = 0; // 0 diagonal (previous row, j-1), 1 above (previous row, j), 2 left (this row, j-1)
+      let best = mean(sum[j - 1], steps[j - 1]);
+      const above = mean(sum[j], steps[j]);
+      if (above < best) {
+        best = above;
+        from = 1;
+      }
+      const left = mean(nSum[j - 1], nSteps[j - 1]);
+      if (left < best) from = 2;
+      const [T, S, P, N] =
+        from === 0
+          ? [sum[j - 1], shape[j - 1], path[j - 1], steps[j - 1]]
+          : from === 1
+            ? [sum[j], shape[j], path[j], steps[j]]
+            : [nSum[j - 1], nShape[j - 1], nPath[j - 1], nSteps[j - 1]];
+      nSum[j] = T + total(here);
+      nShape[j] = S + here.shape;
+      nPath[j] = P + here.path;
+      nSteps[j] = N + 1;
     }
+    [sum, nSum] = [nSum, sum];
+    [shape, nShape] = [nShape, shape];
+    [path, nPath] = [nPath, path];
+    [steps, nSteps] = [nSteps, steps];
+    // The first column is only the start, never a way in for the next row.
+    sum[0] = Infinity;
   }
-  const end = cells[n][m];
-  return { shape: end.shape / end.steps, path: end.path / end.steps };
+  return { shape: shape[m] / steps[m], path: path[m] / steps[m] };
 }
 
 export type WordResult = {
@@ -252,6 +275,11 @@ export class WordRecorder {
     this.pictures.push({ hands, aspect });
     const done = (!seen && now - this.lastSeen >= GONE_S) || now - this.started >= this.longest;
     return done ? this.pictures : null;
+  }
+
+  /** True once a hand has been seen, until the try ends. */
+  isRecording(): boolean {
+    return this.started >= 0;
   }
 
   /** Seconds since the try started, or -1 before it has. */

@@ -320,6 +320,23 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
               )}
               <div className="sign-list">
                 <div className="sign-list-head">
+                  <h3>Recorded words</h3>
+                  <button type="button" className="btn is-quiet" onClick={() => recognizer.chooseWords(!recognizer.words)}>
+                    {recognizer.words ? "Turn off" : "Turn on"}
+                  </button>
+                </div>
+                {recognizer.words && (
+                  <p className="number">
+                    {recognizer.knownWords === null
+                      ? "Turn on the camera to read the words recorded in this browser."
+                      : recognizer.knownWords === 0
+                        ? "No words recorded yet. Every word you record is read here as a whole sign."
+                        : `${recognizer.knownWords} recorded ${recognizer.knownWords === 1 ? "word is" : "words are"} read as whole signs. Sign one, then lower your hands.`}
+                  </p>
+                )}
+              </div>
+              <div className="sign-list">
+                <div className="sign-list-head">
                   <h3>ASL letters</h3>
                   <button type="button" className="btn is-quiet" onClick={() => recognizer.chooseAsl(!asl)}>
                     {asl ? "Turn off" : "Turn on"}

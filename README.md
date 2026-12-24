@@ -14,6 +14,7 @@ License: MIT.
 ## Features
 
 - **Sign → Text/Speech.** The camera recognises signs you have trained. **Fix spelling** asks Gemma to fix spacing and spelling. **Speak** reads the sentence aloud with the browser's text-to-speech, and the full-screen button shows it large, also turned around for someone sitting opposite.
+- **Whole signs.** Every word recorded in the recorder (ASL or USL) is read in Sign to text as a whole sign: sign it, lower your hands, and the closest recording wins if it scores 80 or more and clearly beats the next word (`src/lib/signSpotter.ts`, built on the Learn word check). It replaces the stray letters typed meanwhile; a try that typed more than two letters is left to the letters. Nothing is trained, so a word is known as soon as it is recorded; turn the camera off and on to pick up new recordings. It can be turned off under Recorded words.
 - **ASL letters from the start.** Sign to text reads A to Z without teaching (`src/lib/aslReader.ts`, which names the data it learned from). On photos from sources it had never seen, about 9 of 10 letters it typed were right; when unsure it waits. Signs you teach come first, and the letters can be turned off.
 - **The signer copies you.** While you sign or teach, the avatar repeats your movement like a mirror, so you see what the camera sees. On large screens you, the signer and the text stand side by side, and she waits there until the camera is on; on phones press **Show signer copying me** (a large first download).
 - **Speech → Sign.** Type text or dictate it; a 3D avatar performs recorded ASL or USL signs, and fingerspells every other word (see below).
@@ -226,6 +227,8 @@ type Prediction = { label: string; confidence: number };
 ```
 
 ## Roadmap
+
+- A trained model for whole signs. Today's reader compares with recordings, which needs no data but only knows recorded words. A small sequence model over MediaPipe points, trained on a large public set such as Google's isolated-sign dataset on Kaggle (about 54 GB, needs a Kaggle account and agreeing to its rules) on a machine with a GPU, could read many more signs, run in the browser with TensorFlow.js or ONNX Runtime Web.
 
 - More signs, including everyday phrases rather than only the alphabet.
 - Sentence-level recognition, so a whole sign sentence is read instead of one letter at a time.
