@@ -80,12 +80,12 @@ pnpm test
   Text already spoken is served from memory. At most two voices are made at once and each address may ask
   20 times a minute; text up to 500 characters. Swahili has no Kokoro voice yet, so it answers 503. The
   Speak button falls back to the device's own voice on any failure. `GET /api/tts` answers
-  `{ "available": true }` when `KOKORO_URL` is set.
+  `{ "available": true }` unless `KOKORO_URL` is `off`.
 - `GET /health` answers `{ "status": "ok" }`.
 - Settings: `GEMMA_API_KEY` (required, server only, never with a `VITE_` prefix), `GEMMA_MODEL`
   (optional, default `gemma-4-26b-a4b-it`; `gemma-4-31b-it` is also available), `ALLOWED_ORIGINS`
-  and `PORT` (optional). For the natural voice: `KOKORO_URL` (Kokoro's internal address, such as
-  `http://signbridge-kokoro-abc123:8880`), and optional `KOKORO_VOICE` (default `af_heart`) and
+  and `PORT` (optional). For the natural voice: `KOKORO_URL` (Kokoro's internal address; default
+  `http://signbridge-kokorotts-28ovc1-kokoro-tts-1:8880`, the Kokoro app in our Dokploy project; `off` turns it off), and optional `KOKORO_VOICE` (default `af_heart`) and
   `KOKORO_VOICE_GB` (default `bf_emma`).
 - The site calls `VITE_GEMMA_API_URL` if it was set when the site was built, otherwise `/api/gemma`
   on its own address. To try both locally, run the server and start the site with

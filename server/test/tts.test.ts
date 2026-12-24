@@ -65,7 +65,7 @@ describe("Natural voice (Kokoro)", () => {
 
   it("answers 503 for Swahili and when Kokoro is not set up, so the device voice speaks", async () => {
     assert.equal((await post({ text: "Habari", language: "sw" })).status, 503);
-    delete process.env.KOKORO_URL;
+    process.env.KOKORO_URL = "off";
     assert.equal((await post({ text: "hi" })).status, 503);
     const status = await request(app.getHttpServer()).get("/api/tts");
     assert.deepEqual(status.body, { available: false });
@@ -98,6 +98,12 @@ describe("Natural voice (Kokoro)", () => {
     assert.equal(third.status, 503);
     release();
     assert.deepEqual(await Promise.all([first, second]), [200, 200]);
+  });
+
+  it("uses the Kokoro app in our Dokploy project when KOKORO_URL is not set", async () => {
+    delete process.env.KOKORO_URL;
+    await post({ text: "Default address" });
+    assert.equal(calls[0].url, "http://signbridge-kokorotts-28ovc1-kokoro-tts-1:8880/v1/audio/speech");
   });
 
   it("refuses more than 20 requests a minute from one address", async () => {

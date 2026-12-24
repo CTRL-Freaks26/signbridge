@@ -7,8 +7,10 @@ import { createHash } from "node:crypto";
  * network, so nobody outside can use it, and nothing leaves our server. Kokoro-FastAPI answers the
  * OpenAI-style POST /v1/audio/speech.
  *
- * KOKORO_URL is its address inside Dokploy, such as http://signbridge-kokoro-abc123:8880.
+ * KOKORO_URL is its address inside Dokploy. Without it, the server uses the Kokoro app in our own
+ * SIGNBRIDGE project on Dokploy; KOKORO_URL=off turns the natural voice off.
  */
+export const DEFAULT_KOKORO_URL = "http://signbridge-kokorotts-28ovc1-kokoro-tts-1:8880";
 export const LANGUAGES = ["en-US", "en-GB", "sw"] as const;
 export type SpeechLanguage = (typeof LANGUAGES)[number];
 /** Kokoro's most natural voices: American and British English. It has no Swahili voice. */
@@ -35,8 +37,10 @@ export class TtsService {
 
   /** The Kokoro address, without a trailing slash, or null when it is not set up. */
   url(): string | null {
-    const url = process.env.KOKORO_URL?.trim().replace(/\/+$/, "");
-    return url && /^https?:\/\//.test(url) ? url : null;
+    const setting = process.env.KOKORO_URL?.trim();
+    if (setting?.toLowerCase() === "off") return null;
+    const url = (setting || DEFAULT_KOKORO_URL).replace(/\/+$/, "");
+    return /^https?:\/\//.test(url) ? url : null;
   }
 
   voiceFor(language: SpeechLanguage): string | null {
