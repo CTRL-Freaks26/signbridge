@@ -185,6 +185,8 @@ input[type="range"] { width: 100%; height: 2.75rem; accent-color: var(--ink); }
 .notice { display: flex; flex-wrap: wrap; align-items: center; column-gap: 0.5rem; font-weight: 550; text-wrap: pretty; }
 .notice:empty { display: none; }
 .hint { font-size: 1rem; text-wrap: pretty; }
+/* Under the row of buttons, whatever comes after the Speak button. */
+.speak-note { flex-basis: 100%; order: 10; }
 
 details { border-top: 2px solid var(--tint); }
 summary { display: flex; align-items: center; justify-content: space-between; min-height: 3rem; font-weight: 650; cursor: pointer; }

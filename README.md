@@ -74,10 +74,19 @@ pnpm test
   It accepts JSON only, text up to 2,000 characters and bodies up to 16 KB, keeps the prompts on the
   server, and gives up on Gemma after 9 s. Only the site's own addresses may call it from a browser
   (`ALLOWED_ORIGINS`).
+- `POST /api/tts` with `{ "text": "...", "language": "en-US" | "en-GB" | "sw", "rate": 0.5 to 2 }` answers MP3
+  audio in a natural Google voice (Chirp 3 HD). The server counts the characters sent each month and answers
+  429 with `{ "reason": "monthly-limit" }` before Google's free million is used up (`TTS_MONTHLY_LIMIT`,
+  default 900,000, never above 1,000,000). Text already spoken is served from memory and not counted again.
+  Text up to 1,000 characters; each address at most 20 requests a minute. The Speak button falls back to
+  the device's own voice on any failure. `GET /api/tts` answers `{ "available": true, "remaining": 899000 }`.
 - `GET /health` answers `{ "status": "ok" }`.
 - Settings: `GEMMA_API_KEY` (required, server only, never with a `VITE_` prefix), `GEMMA_MODEL`
   (optional, default `gemma-4-26b-a4b-it`; `gemma-4-31b-it` is also available), `ALLOWED_ORIGINS`
-  and `PORT` (optional).
+  and `PORT` (optional). For the natural voice: `GOOGLE_TTS_API_KEY` (a Google Cloud API key restricted to
+  the Cloud Text-to-Speech API), and optional `TTS_MONTHLY_LIMIT`, `TTS_VOICE` (default `Kore`) and
+  `TTS_USAGE_FILE` (default `data/tts-usage.json`; on Dokploy mount a volume on `/app/data` so the count
+  survives a redeploy).
 - The site calls `VITE_GEMMA_API_URL` if it was set when the site was built, otherwise `/api/gemma`
   on its own address. To try both locally, run the server and start the site with
   `VITE_GEMMA_API_URL=http://localhost:3000/api/gemma pnpm dev`.

@@ -19,6 +19,8 @@ export function allowedOrigins(): string[] {
 export function configure(app: NestExpressApplication): NestExpressApplication {
   // Bodies over 8 KB get a 413 before they are parsed.
   app.useBodyParser("json", { limit: MAX_BODY });
-  app.enableCors({ origin: allowedOrigins(), methods: ["POST"], allowedHeaders: ["Content-Type"] });
+  app.enableCors({ origin: allowedOrigins(), methods: ["GET", "POST"], allowedHeaders: ["Content-Type"] });
+  // Behind Dokploy's proxy: take the visitor's address from the one proxy in front, for the per-address limit.
+  app.set("trust proxy", 1);
   return app;
 }
