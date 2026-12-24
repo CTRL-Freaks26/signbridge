@@ -7,6 +7,7 @@ import { ASL_CONFIDENCE, loadAslReader, spellingHand, type AslReader } from "../
 import { predict } from "../lib/knn";
 import { MoveFollower } from "../lib/moveCheck";
 import { loadKnownSigns, MOST_LETTERS, SignSpotter } from "../lib/signSpotter";
+import { onSignsChange } from "../lib/avatar/signLibrary";
 import { onHardLettersChange, readHardLetters, toggleHardLetter } from "../lib/hardLetters";
 
 // ---------------------------------------------------------------------------
@@ -210,15 +211,26 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
   useEffect(() => {
     if (!words || !running) return;
     let left = false;
-    loadKnownSigns()
-      .then((known) => {
-        if (left) return;
-        spotterRef.current = known.length > 0 ? new SignSpotter(known) : null;
-        setKnownWords(known.length);
-      })
-      .catch((err) => console.warn("SignBridge: the recorded words could not be loaded.", err));
+    let loadNumber = 0;
+    const load = () => {
+      const mine = ++loadNumber; // a newer load wins over a slower older one
+      loadKnownSigns()
+        .then((known) => {
+          if (left || mine !== loadNumber) return;
+          // Keep the spotter when there is one, so a try under way is not lost.
+          if (known.length === 0) spotterRef.current = null;
+          else if (spotterRef.current) spotterRef.current.setKnown(known);
+          else spotterRef.current = new SignSpotter(known);
+          setKnownWords(known.length);
+        })
+        .catch((err) => console.warn("SignBridge: the recorded words could not be loaded.", err));
+    };
+    load();
+    // A word kept or deleted in the recorder, here or in another tab, counts at once.
+    const stop = onSignsChange(load);
     return () => {
       left = true;
+      stop();
       spotterRef.current = null;
     };
   }, [words, running]);

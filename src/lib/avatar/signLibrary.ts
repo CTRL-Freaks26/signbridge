@@ -55,13 +55,40 @@ async function run<T>(
 
 const dbKey = (language: SignLanguage, word: string) => `${language}/${signKey(word)}`;
 
+/**
+ * Tells every screen, in this tab and in other tabs of this browser, that the saved signs changed,
+ * so a word kept in the recorder can be read in Sign to text without restarting the camera.
+ */
+const CHANGED = "signbridge:signs-changed";
+let channel: BroadcastChannel | null | undefined;
+const signsChannel = () =>
+  channel === undefined ? (channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(CHANGED)) : channel;
+
+async function andTell<T>(change: Promise<T>): Promise<T> {
+  const result = await change;
+  window.dispatchEvent(new Event(CHANGED));
+  signsChannel()?.postMessage("changed");
+  return result;
+}
+
+/** Calls `handler` whenever saved signs change, here or in another tab. Returns a stop function. */
+export function onSignsChange(handler: () => void): () => void {
+  window.addEventListener(CHANGED, handler);
+  const listen = signsChannel();
+  listen?.addEventListener("message", handler);
+  return () => {
+    window.removeEventListener(CHANGED, handler);
+    listen?.removeEventListener("message", handler);
+  };
+}
+
 export const saveSign = (clip: SignClip) =>
-  run("readwrite", (s) => s.put(clip, dbKey(clip.language, clip.word)));
+  andTell(run("readwrite", (s) => s.put(clip, dbKey(clip.language, clip.word))));
 export const deleteSign = (language: SignLanguage, word: string) =>
-  run("readwrite", (s) => s.delete(dbKey(language, word)));
+  andTell(run("readwrite", (s) => s.delete(dbKey(language, word))));
 /** Also counts and clears records that this version cannot read. */
 export const countSigns = () => run("readonly", (s) => s.count());
-export const clearSigns = () => run("readwrite", (s) => s.clear());
+export const clearSigns = () => andTell(run("readwrite", (s) => s.clear()));
 export const listSavedSigns = async (): Promise<SignClip[]> =>
   (await run<unknown[]>("readonly", (s) => s.getAll())).filter(isSignClip);
 

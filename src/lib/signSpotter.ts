@@ -90,7 +90,12 @@ export function readSign(known: Known[], attempt: Step[]): Read | null {
 /** Follows the camera, one try at a time. */
 export class SignSpotter {
   private recorder = new WordRecorder(LONGEST_TRY);
-  constructor(private readonly known: Known[]) {}
+  constructor(private known: Known[]) {}
+
+  /** Swap in a new list of words, for example after one was recorded. A try under way carries on. */
+  setKnown(known: Known[]): void {
+    this.known = known;
+  }
 
   /** True from the first picture of a try until it ends. */
   isWatching(): boolean {

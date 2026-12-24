@@ -18,6 +18,7 @@ import { isDrawn, MoveFollower } from "../lib/moveCheck";
 import { spanOf } from "../lib/avatar/sentence";
 import { compareSteps, stepsFromCamera, stepsFromClip, WordRecorder, type WordResult } from "../lib/wordCheck";
 import { onHardLettersChange, readHardLetters, toggleHardLetter } from "../lib/hardLetters";
+import { onSignsChange } from "../lib/avatar/signLibrary";
 import type { Landmark } from "../types";
 import ResetDemo from "./ResetDemo";
 import SignAvatar, { type SignItem } from "./SignAvatar";
@@ -66,15 +67,25 @@ export default function Learn() {
 
   useEffect(() => {
     let left = false;
-    void loadCourses().then((all) => {
-      if (left) return;
-      const has = (id: string | null) => all.find((c) => c.id === id && c.lessons.length > 0);
-      setCourses(all);
-      // USL first, as soon as there is something in it.
-      setCourseId((has(savedCourse()) ?? has("usl") ?? all.find((c) => c.id === "asl-letters")!).id);
-    });
+    let first = true;
+    let loadNumber = 0;
+    const load = () => {
+      const mine = ++loadNumber;
+      void loadCourses().then((all) => {
+        if (left || mine !== loadNumber) return;
+        setCourses(all);
+        if (!first) return; // a word recorded later joins its list; the chosen course stays
+        first = false;
+        const has = (id: string | null) => all.find((c) => c.id === id && c.lessons.length > 0);
+        // USL first, as soon as there is something in it.
+        setCourseId((has(savedCourse()) ?? has("usl") ?? all.find((c) => c.id === "asl-letters")!).id);
+      });
+    };
+    load();
+    const stop = onSignsChange(load);
     return () => {
       left = true;
+      stop();
     };
   }, []);
 

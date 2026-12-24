@@ -8,6 +8,7 @@ import {
   deleteSign,
   LANGUAGE_NAMES,
   listSavedSigns,
+  onSignsChange,
   saveSign,
   signFileName,
   signKey,
@@ -96,6 +97,8 @@ export default function SignRecorder() {
       .then(setSaved)
       .catch(() => setMessage("This browser blocks storage, so signs can only be downloaded."));
   }, []);
+  // Signs kept in another tab of this browser show here too.
+  useEffect(() => onSignsChange(refresh), [refresh]);
 
   useEffect(() => {
     mounted.current = true;
