@@ -1,7 +1,7 @@
 import type { NestExpressApplication } from "@nestjs/platform-express";
 
-/** Largest request body. A 2,000-character transcript in JSON is well under this. */
-export const MAX_BODY = "8kb";
+/** Largest request body: a 2,000-character text plus up to 500 short sign names. */
+export const MAX_BODY = "16kb";
 
 /** The sites that may call the route from a browser. ALLOWED_ORIGINS (comma-separated) replaces it. */
 export const DEFAULT_ORIGINS = [

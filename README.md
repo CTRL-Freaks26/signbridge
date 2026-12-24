@@ -63,8 +63,10 @@ pnpm build && GEMMA_API_KEY=your-key pnpm start   # http://localhost:3000
 pnpm test
 ```
 
-- `POST /api/gemma` with `{ "task": "clean" | "simplify", "text": "..." }` answers `{ "text": "..." }`.
-  It accepts JSON only, text up to 2,000 characters and bodies up to 8 KB, keeps the prompts on the
+- `POST /api/gemma` with `{ "task": "clean" | "simplify" | "sign", "text": "...", "signs": [...] }` answers
+  `{ "text": "..." }`. `signs` (only for `sign`) lists the signs the avatar knows: at most 500 words or short
+  phrases of up to 40 characters.
+  It accepts JSON only, text up to 2,000 characters and bodies up to 16 KB, keeps the prompts on the
   server, and gives up on Gemma after 9 s. Only the site's own addresses may call it from a browser
   (`ALLOWED_ORIGINS`).
 - `GET /health` answers `{ "status": "ok" }`.
@@ -87,6 +89,7 @@ The site is a static Railpack build of the repository root. The server is a seco
    Or give the server its own host and set `VITE_GEMMA_API_URL` on the site app, then redeploy it.
 
 `simplifyForSign()` in `src/lib/gemma.ts` rewrites a transcript into short sentences.
+`toSignOrder()` rewrites a sentence into sign order, preferring the signs the avatar knows (see **Speech to sign**).
 The speech-to-sign panel can call it when that work lands.
 
 Offline use: `public/hand_landmarker.task` is committed to the repo, so the model loads from
@@ -120,8 +123,14 @@ are computed on the unmirrored image.
 
 Type a sentence and press **Sign it**, or press the microphone and speak. A 3D avatar signs it, and
 the word and letter being signed are highlighted in the sentence below; press a word to play from
-there. This does not infer meaning, fix recognition mistakes, or translate English grammar into ASL
-grammar.
+there.
+
+The avatar starts at once with your words as typed. Meanwhile Gemma rewrites the sentence into the word
+order of a sign language (time first, no "the" or "is", question words last), preferring the signs the
+avatar knows in the chosen language, so less is fingerspelled. If that version arrives before the
+avatar is past the first sign, it takes over; otherwise it replaces the sentence when playback ends.
+**Use my words** and **Use sign order** switch between the two. Without the Gemma server, your words are
+signed as typed. A fluent signer still needs to judge the word order Gemma picks.
 
 ### The signing avatar
 

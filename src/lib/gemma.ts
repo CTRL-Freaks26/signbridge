@@ -20,7 +20,7 @@ const ROUTE = (import.meta.env as { VITE_GEMMA_API_URL?: string }).VITE_GEMMA_AP
 const TIMEOUT_MS = 10_000;
 
 /** The jobs the server knows. */
-type GemmaTask = "clean" | "simplify";
+type GemmaTask = "clean" | "simplify" | "sign";
 
 /**
  * Local fallback: normalize spacing and sentence casing without changing the words or
@@ -39,11 +39,11 @@ export function formatLocally(raw: string): string {
 }
 
 /** One call to our server. Returns the model's answer text; throws on any failure. */
-async function askGemma(task: GemmaTask, text: string): Promise<string> {
+async function askGemma(task: GemmaTask, text: string, signs: string[]): Promise<string> {
   const response = await fetch(ROUTE, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ task, text }),
+    body: JSON.stringify(task === "sign" ? { task, text, signs } : { task, text }),
     // Rejects if there is no answer in time, so a hung request cannot leave a button spinning.
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
@@ -56,21 +56,23 @@ async function askGemma(task: GemmaTask, text: string): Promise<string> {
   return body.text.trim();
 }
 
-/** Must match MAX_TEXT_CHARS in server/src/gemma.controller.ts: longer text is not sent. */
+/** Must match the limits in server/src/gemma.controller.ts: longer text is not sent. */
 const MAX_TEXT_CHARS = 2000;
+const MAX_SIGNS = 500;
+const MAX_SIGN_CHARS = 40;
 
 // Same input -> same answer, so repeated clicks do not spend API calls.
 const cache = new Map<string, string>();
 
-async function generate(task: GemmaTask, input: string, fallback: string): Promise<string> {
+async function generate(task: GemmaTask, input: string, fallback: string, signs: string[] = []): Promise<string> {
   if (!input.trim() || input.length > MAX_TEXT_CHARS) return fallback;
 
-  const cacheKey = `${task}\u0000${input}`;
+  const cacheKey = `${task}\u0000${input}\u0000${signs.join("|")}`;
   const cached = cache.get(cacheKey);
   if (cached) return cached;
 
   try {
-    const answer = await askGemma(task, input);
+    const answer = await askGemma(task, input, signs);
     // Guard against a runaway or empty answer: a rewrite should never be much longer than the input.
     if (!answer || answer.length > input.length * 2 + 20) return fallback;
     cache.set(cacheKey, answer);
@@ -89,4 +91,16 @@ export function cleanTranscript(raw: string): Promise<string> {
 /** Short sentences that are easier to sign, same meaning. Falls back to the unchanged text. */
 export function simplifyForSign(text: string): Promise<string> {
   return generate("simplify", text, text);
+}
+
+/**
+ * The sentence in the word order of a sign language, preferring the signs the avatar knows
+ * (`signs`, their names as findSigns lists them). Falls back to the unchanged text.
+ */
+export function toSignOrder(text: string, signs: string[]): Promise<string> {
+  // The server takes plain words and short phrases only, and a limited number of them.
+  const usable = signs
+    .filter((s) => s.length > 0 && s.length <= MAX_SIGN_CHARS && /^[\p{L}\p{N}' -]+$/u.test(s))
+    .slice(0, MAX_SIGNS);
+  return generate("sign", text, text, usable);
 }

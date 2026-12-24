@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import { isSignable } from '../lib/aslAlphabet';
-import { formatLocally } from '../lib/gemma';
+import { formatLocally, toSignOrder } from '../lib/gemma';
 import type { SignClip } from '../lib/avatar/signClip';
 import { spanOf, spanSeconds, type Span } from '../lib/avatar/sentence';
 import {
@@ -30,6 +30,8 @@ const letterDuration = (char: string, base: number, raising: boolean): number =>
 /** Milliseconds per letter at which recorded signs play at their natural speed. */
 const NORMAL_SPEED = 700;
 const SPEEDS = [0.5, 0.75, 1, 1.5, 2];
+/** Gemma's sign order replaces the sentence at once only if the signer is still this early in it. */
+const SWAP_BEFORE_STEP = 2;
 
 /** Things people say first, and a way to see the signer without typing. */
 const PHRASES = ['Hello', 'Thank you', 'What is your name?', 'I need help'];
@@ -90,6 +92,14 @@ const SpeechToSign: React.FC<{ onScreen: boolean }> = ({ onScreen }) => {
   const [transcript, setTranscript] = useState('');
   const [speechStatus, setSpeechStatus] = useState('');
   const [processedText, setProcessedText] = useState('');
+  /** What was typed or said, and Gemma's version of it in sign order once it arrives. */
+  const [original, setOriginal] = useState('');
+  const [ordered, setOrdered] = useState('');
+  const orderRequest = useRef(0);
+  /** A version that arrived too late to swap in at once; it goes in when playback ends. */
+  const pendingOrder = useRef('');
+  /** The next change of sentence should not start playing by itself. */
+  const quiet = useRef(false);
   const [language, setLanguage] = useState('en-US');
   const [manualInput, setManualInput] = useState('');
   
@@ -126,7 +136,8 @@ const SpeechToSign: React.FC<{ onScreen: boolean }> = ({ onScreen }) => {
       if (stale) return;
       setWords(next);
       setPlaybackIndex(-1);
-      setIsPlaying(next.length > 0);
+      setIsPlaying(next.length > 0 && !quiet.current);
+      quiet.current = false;
     };
     void prepare();
     return () => { stale = true; };
@@ -171,15 +182,60 @@ const SpeechToSign: React.FC<{ onScreen: boolean }> = ({ onScreen }) => {
       ? current
       : { kind: 'letter', char: current.char, seconds: stepMs / 1000 };
 
-  // Typed and spoken text is already spelled and spaced, so it is formatted locally: waiting
-  // for Gemma (up to 10 s) would leave the signer standing still.
-  const showResult = (text: string) => {
+  // Typed and spoken text is already spelled and spaced, so it is formatted locally and signed at
+  // once: waiting for Gemma (up to 10 s) would leave the signer standing still. Gemma's version in
+  // sign order follows, and takes over if the signer has barely started.
+  const showSentence = (text: string) => {
     setProcessedText(text);
     setPlaybackIndex(-1);
     // The same text again changes nothing above, so start it from here.
     setIsPlaying(text.trim() !== '' && text === processedTextRef.current);
     processedTextRef.current = text;
   };
+  const showResult = (text: string) => {
+    setOriginal(text);
+    setOrdered('');
+    pendingOrder.current = '';
+    showSentence(text);
+    void askSignOrder(text, signLanguage);
+  };
+
+  const playbackRef = useRef(-1);
+  playbackRef.current = playbackIndex;
+  const askSignOrder = async (text: string, lang: SignLanguage) => {
+    const id = ++orderRequest.current;
+    if (!text.trim()) return;
+    const signs = await findSigns(lang).catch(() => new Map<string, unknown>());
+    const rewritten = (await toSignOrder(text, [...signs.keys()])).trim();
+    // A newer sentence, or nothing new to show.
+    if (id !== orderRequest.current || !rewritten) return;
+    const plain = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, '').replace(/\s+/g, ' ').trim();
+    if (plain(rewritten) === plain(text)) return;
+    setOrdered(rewritten);
+    if (playbackRef.current < SWAP_BEFORE_STEP) {
+      showSentence(rewritten);
+    } else {
+      pendingOrder.current = rewritten;
+    }
+  };
+
+  // A late version waits for the end of the sentence, then replaces it without playing again.
+  useEffect(() => {
+    if (isPlaying || !pendingOrder.current) return;
+    const next = pendingOrder.current;
+    pendingOrder.current = '';
+    quiet.current = true;
+    setProcessedText(next);
+    processedTextRef.current = next;
+  }, [isPlaying]);
+
+  // Another sign language knows other signs, so ask again.
+  const askedFor = useRef(signLanguage);
+  useEffect(() => {
+    if (askedFor.current === signLanguage) return;
+    askedFor.current = signLanguage;
+    if (original) void askSignOrder(original, signLanguage);
+  }, [signLanguage]);
 
   useEffect(() => {
     const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -247,6 +303,10 @@ const SpeechToSign: React.FC<{ onScreen: boolean }> = ({ onScreen }) => {
       transcriptRef.current = '';
       setProcessedText('');
       processedTextRef.current = '';
+      setOriginal('');
+      setOrdered('');
+      pendingOrder.current = '';
+      orderRequest.current++;
       setPlaybackIndex(-1);
       setIsPlaying(false);
       setSpeechStatus('');
@@ -361,6 +421,19 @@ const SpeechToSign: React.FC<{ onScreen: boolean }> = ({ onScreen }) => {
               <button type="button" className="btn is-quiet" onClick={() => playFrom(-1)}>
                 Replay
               </button>
+              {ordered && (
+                <button
+                  type="button"
+                  className="btn is-quiet"
+                  aria-pressed={processedText === ordered}
+                  onClick={() => {
+                    pendingOrder.current = '';
+                    showSentence(processedText === ordered ? original : ordered);
+                  }}
+                >
+                  {processedText === ordered ? 'Use my words' : 'Use sign order'}
+                </button>
+              )}
               <label className="speed push">
                 <span>Speed</span>
                 <select
