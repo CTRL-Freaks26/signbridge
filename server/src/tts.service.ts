@@ -17,8 +17,9 @@ export type SpeechLanguage = (typeof LANGUAGES)[number];
 const DEFAULT_VOICES: Record<SpeechLanguage, string | null> = { "en-US": "af_heart", "en-GB": "bf_emma", sw: null };
 /** The server has one processor: a sentence takes a few seconds, so wait a while, but not for ever. */
 export const TIMEOUT_MS = 20_000;
-/** At most this many voices are made at once; more get the device voice instead of a long wait. */
+/** At most this many voices are made at once; a few more wait their turn, the rest get the device voice. */
 export const AT_ONCE = 2;
+export const MOST_WAITING = 6;
 
 /** Audio kept in memory so repeats are instant: at most this many clips and this many bytes. */
 const CACHE_CLIPS = 300;
@@ -34,6 +35,24 @@ export class TtsService {
   /** The same text asked for twice at once is made once. */
   private readonly waiting = new Map<string, Promise<Buffer>>();
   private busy = 0;
+  private readonly queue: Array<() => void> = [];
+
+  /** Waits for a free turn. Throws when too many are already waiting. */
+  private async turn(): Promise<void> {
+    if (this.busy < AT_ONCE) {
+      this.busy++;
+      return;
+    }
+    if (this.queue.length >= MOST_WAITING) throw fail(HttpStatus.SERVICE_UNAVAILABLE, "The natural voice is busy.");
+    // The one finishing hands its turn straight over, so busy stays the same.
+    await new Promise<void>((resolve) => this.queue.push(resolve));
+  }
+
+  private done() {
+    const next = this.queue.shift();
+    if (next) next();
+    else this.busy--;
+  }
 
   /** The Kokoro address, without a trailing slash, or null when it is not set up. */
   url(): string | null {
@@ -65,13 +84,9 @@ export class TtsService {
     }
     const already = this.waiting.get(id);
     if (already) return already;
-    if (this.busy >= AT_ONCE) throw fail(HttpStatus.SERVICE_UNAVAILABLE, "The natural voice is busy.");
-
-    this.busy++;
-    const job = this.fetchAudio(url, text, voice, rate).finally(() => {
-      this.busy--;
-      this.waiting.delete(id);
-    });
+    const job = this.turn()
+      .then(() => this.fetchAudio(url, text, voice, rate).finally(() => this.done()))
+      .finally(() => this.waiting.delete(id));
     this.waiting.set(id, job);
     const audio = await job;
     this.remember(id, audio);

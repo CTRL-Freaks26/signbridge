@@ -185,6 +185,18 @@ input[type="range"] { width: 100%; height: 2.75rem; accent-color: var(--ink); }
 .notice { display: flex; flex-wrap: wrap; align-items: center; column-gap: 0.5rem; font-weight: 550; text-wrap: pretty; }
 .notice:empty { display: none; }
 .hint { font-size: 1rem; text-wrap: pretty; }
+/* Speak while the voice server makes the audio: a small turning ring, then the words. */
+.btn.is-preparing { gap: 0.6rem; }
+.spinner {
+  width: 1.1rem;
+  height: 1.1rem;
+  flex: none;
+  border: 2.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 /* Under the row of buttons, whatever comes after the Speak button. */
 .speak-note { flex-basis: 100%; order: 10; }
 
@@ -570,6 +582,7 @@ dialog { border: 0; color: var(--ink); }
   *, *::before, *::after { transition-duration: 1ms !important; }
   .sheet[open] { animation: none; }
   .dropdown-list { animation: none; }
+  .spinner { animation-duration: 2.4s; }
   /* Waiting stays visible, without movement across the screen. */
   .hand.is-waiting line { animation: none; }
   .hand.is-waiting, .bar.is-waiting > div { animation: breathe 2s ease-in-out infinite alternate; }

@@ -83,21 +83,28 @@ describe("Natural voice (Kokoro)", () => {
     assert.equal((await post({ text: "y".repeat(501) })).status, 400);
   });
 
-  it("makes at most two voices at once and tells the rest to use the device voice", async () => {
+  it("makes two voices at once, lets six wait their turn, and turns the rest away", async () => {
     let release: () => void = () => {};
     const held = new Promise<void>((r) => (release = r));
+    let running = 0;
+    let most = 0;
     reply = async () => {
+      running++;
+      most = Math.max(most, running);
       await held;
+      running--;
       return new Response(mp3);
     };
     const server = app.getHttpServer();
-    const first = request(server).post("/api/tts").send({ text: "one" }).then((r) => r.status);
-    const second = request(server).post("/api/tts").send({ text: "two" }).then((r) => r.status);
-    await new Promise((r) => setTimeout(r, 50));
-    const third = await post({ text: "three" });
-    assert.equal(third.status, 503);
+    const asks = Array.from({ length: 8 }, (_, i) =>
+      request(server).post("/api/tts").send({ text: `queued ${i}` }).then((r) => r.status),
+    );
+    await new Promise((r) => setTimeout(r, 100));
+    const ninth = await post({ text: "one too many" });
+    assert.equal(ninth.status, 503);
     release();
-    assert.deepEqual(await Promise.all([first, second]), [200, 200]);
+    assert.deepEqual(await Promise.all(asks), Array(8).fill(200));
+    assert.equal(most, 2);
   });
 
   it("uses the Kokoro app in our Dokploy project when KOKORO_URL is not set", async () => {
