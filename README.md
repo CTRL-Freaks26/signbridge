@@ -65,7 +65,9 @@ pnpm test
 
 - `POST /api/gemma` with `{ "task": "clean" | "simplify" | "sign", "text": "...", "signs": [...] }` answers
   `{ "text": "..." }`. `signs` (only for `sign`) lists the signs the avatar knows: at most 500 words or short
-  phrases of up to 40 characters.
+  phrases of up to 40 characters. `unsure` (only for `clean`) lists letters the camera was unsure about: at
+  most 100 entries of `{ "at": position from 1, "options": [{ "letter": "N", "score": 0.52 }, ...] }` with up
+  to 3 options each.
   It accepts JSON only, text up to 2,000 characters and bodies up to 16 KB, keeps the prompts on the
   server, and gives up on Gemma after 9 s. Only the site's own addresses may call it from a browser
   (`ALLOWED_ORIGINS`).
@@ -112,7 +114,10 @@ curl -L -o public/hand_landmarker.task \
 5. Press **Done** and sign normally. The ring around the letter fills while you hold a sign: when a sign is held for ~10 frames with >60% confidence, its label is added
    to the transcript. To type a double letter ("LL"), take your hand out of view or show a
    different sign in between.
-6. Press **Fix spelling** to turn the transcript into a sentence.
+6. Press **Fix spelling** to turn the transcript into a sentence. For every letter it typed, the camera keeps
+   its top three guesses over the whole hold. Letters it was unsure about, or where a look-alike came close
+   (M, N, S, T and A), go to Gemma with those guesses, so it can pick the real word. If Gemma is not
+   reachable, the local formatter is used as before.
 
 Up to **two hands** are tracked. Train a sign with the same hands in view that you will use when
 signing: a one-handed sign is recorded with one hand visible, a two-handed sign with both (their

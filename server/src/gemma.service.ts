@@ -21,6 +21,14 @@ Reply with ONLY the rewritten words on one line, lowercase, separated by spaces,
 
 export type GemmaTask = keyof typeof INSTRUCTIONS;
 
+/** A letter the camera was unsure about: its place in the transcript (from 1) and its guesses. */
+export type Unsure = { at: number; options: Array<{ letter: string; score: number }> };
+
+const UNSURE_HELP = `Some letters were hard for the camera to read. Below, each line gives a position in the raw
+transcript (counting characters from 1), then the letters the camera considered there, with how sure it was
+(0 to 1). Use them to choose real words: keep the typed letter unless another listed letter makes a real word
+that fits better. Never use a letter that is not typed or listed.`;
+
 const DEFAULT_MODEL = "gemma-4-26b-a4b-it";
 const GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 /** Stop waiting a little before the browser gives up (10 s), so it still gets a clean answer. */
@@ -33,10 +41,14 @@ type GemmaResponse = {
 const fail = (status: HttpStatus, error: string) => new HttpException({ error }, status);
 
 /** The whole request to Gemma: the job, then the text. For "sign", the signs the avatar knows. */
-export function prompt(task: GemmaTask, text: string, signs: string[]): string {
+export function prompt(task: GemmaTask, text: string, signs: string[], unsure: Unsure[] = []): string {
   if (task === "sign") {
     const known = signs.length > 0 ? signs.join(", ") : "(none yet)";
     return `${INSTRUCTIONS.sign}\n\nKnown signs: ${known}\n\nEnglish:\n${text}`;
+  }
+  if (task === "clean" && unsure.length > 0) {
+    const lines = unsure.map((u) => `${u.at}: ${u.options.map((o) => `${o.letter} ${o.score}`).join(", ")}`);
+    return `${INSTRUCTIONS.clean}\n\n${UNSURE_HELP}\n${lines.join("\n")}\n\nRaw transcript:\n${text}`;
   }
   return `${INSTRUCTIONS[task]}\n\nRaw transcript:\n${text}`;
 }
@@ -46,7 +58,7 @@ export class GemmaService {
   private readonly logger = new Logger(GemmaService.name);
 
   /** Asks Gemma for one job. Throws an HttpException with { error } on any failure. */
-  async run(task: GemmaTask, text: string, signs: string[] = []): Promise<string> {
+  async run(task: GemmaTask, text: string, signs: string[] = [], unsure: Unsure[] = []): Promise<string> {
     // Read on every call, so a changed variable works after a restart and tests can set it.
     const apiKey = process.env.GEMMA_API_KEY?.trim();
     if (!apiKey) throw fail(HttpStatus.SERVICE_UNAVAILABLE, "Gemma is not configured on the server.");
@@ -59,7 +71,7 @@ export class GemmaService {
         // Header rather than ?key= so the key is never written into a URL or a log line.
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt(task, text, signs) }] }],
+          contents: [{ parts: [{ text: prompt(task, text, signs, unsure) }] }],
           // Gemma 4 "thinks" before answering and thinking tokens count against the limit
           // (a short answer needed ~1,700 in testing), so keep plenty of headroom.
           generationConfig: { temperature: 0.1, maxOutputTokens: 4096 },

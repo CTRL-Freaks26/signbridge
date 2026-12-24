@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
-import type { Landmark, Prediction, Sample } from "../types";
+import type { Guess, Landmark, Prediction, Sample } from "../types";
 import { createHandLandmarker } from "../lib/handLandmarker";
 import { FEATURE_LENGTH, normalizeHands } from "../lib/normalize";
 import { ASL_CONFIDENCE, loadAslReader, spellingHand, type AslReader } from "../lib/aslReader";
@@ -142,6 +142,15 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [currentPrediction, setCurrentPrediction] = useState<Prediction | null>(null);
   const [transcript, setTranscript] = useState(savedTranscript);
+  /**
+   * For every character of the transcript, the letters the camera considered while it was held,
+   * best first, or null (spaces, whole words, drawn letters, text from before a reload). Kept in
+   * step with the transcript so the spelling fix can offer Gemma the runners-up.
+   */
+  const guessesRef = useRef<Array<Guess[] | null>>([]);
+  if (guessesRef.current.length === 0 && transcript.length > 0) {
+    guessesRef.current = Array.from({ length: transcript.length }, () => null);
+  }
   useEffect(() => {
     try {
       sessionStorage.setItem(TRANSCRIPT_KEY, transcript);
@@ -253,6 +262,9 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
     let handMissingFrames = 0;
     let shownPrediction: Prediction | null = null; // what the UI currently displays
     let lastTyped = { label: "", at: 0 };
+    /** While a letter is held: every label considered, summed over the frames, and how many frames. */
+    let holdVotes = new Map<string, number>();
+    let holdFrames = 0;
     let drawnAt = -Infinity;
     const newFollowers = () => ["J", "Z"].map((letter) => ({ letter, follower: new MoveFollower(letter) }));
     let followers = newFollowers();
@@ -270,7 +282,7 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       setCurrentPrediction(p);
     };
 
-    const commit = (label: string) => {
+    const commit = (label: string, guesses: Guess[] | null = null) => {
       // Single characters ("A", "L") are glued together to spell words.
       // Whole-word labels ("HELLO") get a trailing space so words do not run together.
       const text = label.length === 1 ? label : `${label} `;
@@ -280,7 +292,12 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
         now - lastTyped.at < ON_THE_WAY_MS &&
         (TYPED_ON_THE_WAY[label] ?? "").includes(lastTyped.label);
       const old = lastTyped.label;
-      setTranscript((t) => (replace && t.endsWith(old) ? t.slice(0, -old.length) : t) + text);
+      setTranscript((t) => {
+        const cut = replace && t.endsWith(old);
+        const kept = guessesRef.current.slice(0, cut ? t.length - old.length : t.length);
+        guessesRef.current = [...kept, ...[...text].map((_, i) => (i === 0 && label.length === 1 ? guesses : null))];
+        return (cut ? t.slice(0, -old.length) : t) + text;
+      });
       lastTyped = { label, at: now };
       // The signer looks at the other person, not at the screen: let them feel it.
       navigator.vibrate?.(30);
@@ -325,6 +342,8 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
         candidate = null;
         changeCandidate = null;
         holdRef.current = 0;
+        holdVotes = new Map();
+        holdFrames = 0;
         handMissingFrames++;
         // Only after several missing frames do we believe the hand really left,
         // which re-arms the last letter so "LL" can be typed.
@@ -366,6 +385,8 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       if (!prediction || prediction.confidence <= needed) {
         candidate = null;
         holdRef.current = 0;
+        holdVotes = new Map();
+        holdFrames = 0;
         return;
       }
 
@@ -386,10 +407,17 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       // ---- Stability counter: same label, consecutive frames ----
       // A classifier flickers between neighbouring signs for a frame or two. Requiring
       // ~10 identical, confident frames in a row filters that noise out.
+      if (candidate?.label !== prediction.label) {
+        holdVotes = new Map();
+        holdFrames = 0;
+      }
       candidate =
         candidate?.label === prediction.label
           ? { label: prediction.label, frames: candidate.frames + 1 }
           : { label: prediction.label, frames: 1 };
+      // What else it might have been, over the whole hold, not one picture.
+      for (const g of prediction.others ?? []) holdVotes.set(g.label, (holdVotes.get(g.label) ?? 0) + g.confidence);
+      holdFrames++;
       holdRef.current =
         candidate.label === lastCommitted ? 1 : Math.min(candidate.frames / STABLE_FRAMES, 1);
 
@@ -398,7 +426,14 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       // While teaching nothing is typed, and nothing counts as typed.
       const held = candidate.frames >= STABLE_FRAMES && candidate.label !== lastCommitted;
       if (held && typingRef.current) {
-        commit(candidate.label);
+        const guesses =
+          holdVotes.size > 1
+            ? [...holdVotes]
+                .map(([label, sum]) => ({ label, confidence: sum / holdFrames }))
+                .sort((a, b) => b.confidence - a.confidence)
+                .slice(0, 3)
+            : null;
+        commit(candidate.label, guesses);
         lastCommitted = candidate.label;
         changeCandidate = null;
       }
@@ -551,9 +586,32 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
     });
   }, []);
 
-  const clearTranscript = useCallback(() => setTranscript(""), []);
-  const addSpace = useCallback(() => setTranscript((t) => t + " "), []);
-  const backspace = useCallback(() => setTranscript((t) => t.slice(0, -1)), []);
+  const clearTranscript = useCallback(() => {
+    guessesRef.current = [];
+    setTranscript("");
+  }, []);
+  const addSpace = useCallback(
+    () =>
+      setTranscript((t) => {
+        guessesRef.current = [...guessesRef.current.slice(0, t.length), null];
+        return t + " ";
+      }),
+    [],
+  );
+  const backspace = useCallback(
+    () =>
+      setTranscript((t) => {
+        guessesRef.current = guessesRef.current.slice(0, Math.max(0, t.length - 1));
+        return t.slice(0, -1);
+      }),
+    [],
+  );
+  /** The guesses for each character of `text`, padded with null where none are known. */
+  const guessesFor = useCallback(
+    (text: string): Array<Guess[] | null> =>
+      Array.from({ length: text.length }, (_, i) => guessesRef.current[i] ?? null),
+    [],
+  );
 
   const resetTraining = useCallback(() => setSamples([]), [setSamples]);
 
@@ -592,6 +650,7 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
     // Extras beyond the agreed list (needed by the UI):
     addSpace,
     backspace,
+    guessesFor,
     landmarksRef: landmarksRef as RefObject<Landmark[][]>,
     recordingPhase,
     error,

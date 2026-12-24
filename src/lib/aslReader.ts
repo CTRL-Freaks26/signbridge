@@ -50,13 +50,15 @@ function makeReader({ hands, weights }: Data): AslReader {
     const top = Math.max(...scores.map((s) => s.score));
     const allScores = scores.reduce((sum, s) => sum + Math.exp(s.score - top), 0);
 
-    let best: Prediction = { label: "", confidence: 0, distance: near[0].distance };
-    for (const { label, score } of scores) {
-      const voted = near.reduce((sum, n, i) => sum + (n.label === label ? votes[i] : 0), 0) / allVotes;
-      const confidence = (voted + Math.exp(score - top) / allScores) / 2;
-      if (confidence > best.confidence) best = { ...best, label, confidence };
-    }
-    return best;
+    const ranked = scores
+      .map(({ label, score }) => {
+        const voted = near.reduce((sum, n, i) => sum + (n.label === label ? votes[i] : 0), 0) / allVotes;
+        return { label, confidence: (voted + Math.exp(score - top) / allScores) / 2 };
+      })
+      .sort((a, b) => b.confidence - a.confidence);
+    const [best] = ranked;
+    // The runners-up help Gemma when letters look alike (M, N, S, T and A).
+    return { label: best.label, confidence: best.confidence, distance: near[0].distance, others: ranked.slice(0, 3) };
   };
 }
 

@@ -127,6 +127,39 @@ describe("SignBridge server", () => {
     assert.ok(!calls[1].prompt.includes("Known signs"));
   });
 
+  it("gives Gemma the unsure letters for the spelling fix", async () => {
+    const res = await post({
+      task: "clean",
+      text: "HELNO",
+      unsure: [{ at: 4, options: [{ letter: "N", score: 0.52 }, { letter: "L", score: 0.31 }, { letter: "M", score: 0.1 }] }],
+    });
+    assert.equal(res.status, 200);
+    assert.match(calls[0].prompt, /hard for the camera to read/);
+    assert.match(calls[0].prompt, /\n4: N 0\.52, L 0\.31, M 0\.1\n/);
+    assert.match(calls[0].prompt, /Raw transcript:\nHELNO$/);
+  });
+
+  it("leaves the prompt as before without unsure letters, and ignores them for other jobs", async () => {
+    await post({ task: "clean", text: "HI" });
+    assert.ok(!calls[0].prompt.includes("hard for the camera"));
+    await post({ task: "simplify", text: "HI", unsure: [{ at: 1, options: [{ letter: "H", score: 0.5 }] }] });
+    assert.ok(!calls[1].prompt.includes("hard for the camera"));
+  });
+
+  it("rejects bad unsure letters", async () => {
+    const bad = (unsure: unknown) => post({ task: "clean", text: "HELLO", unsure });
+    assert.equal((await bad("N")).status, 400);
+    assert.equal((await bad([{ at: 0, options: [{ letter: "N", score: 0.5 }] }])).status, 400);
+    assert.equal((await bad([{ at: 6, options: [{ letter: "N", score: 0.5 }] }])).status, 400);
+    assert.equal((await bad([{ at: 1, options: [{ letter: "ab", score: 0.5 }] }])).status, 400);
+    assert.equal((await bad([{ at: 1, options: [{ letter: "a", score: 0.5 }] }])).status, 400);
+    assert.equal((await bad([{ at: 1, options: [{ letter: "N", score: 2 }] }])).status, 400);
+    assert.equal((await bad([{ at: 1, options: [] }])).status, 400);
+    const four = [1, 2, 3, 4].map(() => ({ letter: "N", score: 0.1 }));
+    assert.equal((await bad([{ at: 1, options: four }])).status, 400);
+    assert.equal(calls.length, 0);
+  });
+
   it("rejects bad sign lists", async () => {
     assert.equal((await post({ task: "sign", text: "hi", signs: "go" })).status, 400);
     assert.equal((await post({ task: "sign", text: "hi", signs: ["a".repeat(41)] })).status, 400);

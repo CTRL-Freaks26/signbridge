@@ -13,6 +13,8 @@
  */
 
 // Vite's ImportMetaEnv does not list our key, so cast instead of editing the shared declaration.
+import type { Guess } from "../types";
+
 const ROUTE = (import.meta.env as { VITE_GEMMA_API_URL?: string }).VITE_GEMMA_API_URL?.trim() || "/api/gemma";
 
 // Measured: a call usually takes a few seconds but can stall or return a 500. Never let
@@ -39,11 +41,14 @@ export function formatLocally(raw: string): string {
 }
 
 /** One call to our server. Returns the model's answer text; throws on any failure. */
-async function askGemma(task: GemmaTask, text: string, signs: string[]): Promise<string> {
+/** A letter the camera was unsure about: its place in the text (from 1) and its guesses. */
+type Unsure = { at: number; options: Array<{ letter: string; score: number }> };
+
+async function askGemma(task: GemmaTask, text: string, extra: Record<string, unknown>): Promise<string> {
   const response = await fetch(ROUTE, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(task === "sign" ? { task, text, signs } : { task, text }),
+    body: JSON.stringify({ task, text, ...extra }),
     // Rejects if there is no answer in time, so a hung request cannot leave a button spinning.
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
@@ -60,19 +65,28 @@ async function askGemma(task: GemmaTask, text: string, signs: string[]): Promise
 const MAX_TEXT_CHARS = 2000;
 const MAX_SIGNS = 500;
 const MAX_SIGN_CHARS = 40;
+const MAX_UNSURE = 100;
+/** A letter counts as unsure when its best guess is below this, or a runner-up is above RUNNER_UP. */
+const SURE = 0.85;
+const RUNNER_UP = 0.1;
 
 // Same input -> same answer, so repeated clicks do not spend API calls.
 const cache = new Map<string, string>();
 
-async function generate(task: GemmaTask, input: string, fallback: string, signs: string[] = []): Promise<string> {
+async function generate(
+  task: GemmaTask,
+  input: string,
+  fallback: string,
+  extra: Record<string, unknown> = {},
+): Promise<string> {
   if (!input.trim() || input.length > MAX_TEXT_CHARS) return fallback;
 
-  const cacheKey = `${task}\u0000${input}\u0000${signs.join("|")}`;
+  const cacheKey = `${task}\u0000${input}\u0000${JSON.stringify(extra)}`;
   const cached = cache.get(cacheKey);
   if (cached) return cached;
 
   try {
-    const answer = await askGemma(task, input, signs);
+    const answer = await askGemma(task, input, extra);
     // Guard against a runaway or empty answer: a rewrite should never be much longer than the input.
     if (!answer || answer.length > input.length * 2 + 20) return fallback;
     cache.set(cacheKey, answer);
@@ -83,9 +97,31 @@ async function generate(task: GemmaTask, input: string, fallback: string, signs:
   }
 }
 
-/** Fix spacing and spelling from the sign recognizer. */
-export function cleanTranscript(raw: string): Promise<string> {
-  return generate("clean", raw, formatLocally(raw));
+/**
+ * The letters worth a second look: where the camera was not sure, or another letter came close.
+ * Only plain letters and digits; the server takes no more than MAX_UNSURE of them.
+ */
+export function unsureLetters(raw: string, guesses: ReadonlyArray<Guess[] | null>): Unsure[] {
+  const out: Unsure[] = [];
+  for (let i = 0; i < raw.length && out.length < MAX_UNSURE; i++) {
+    const options = (guesses[i] ?? [])
+      .filter((g) => /^[A-Z0-9]$/.test(g.label) && Number.isFinite(g.confidence))
+      .slice(0, 3)
+      .map((g) => ({ letter: g.label, score: Math.round(Math.min(Math.max(g.confidence, 0), 1) * 100) / 100 }));
+    if (options.length < 2) continue;
+    if (options[0].score >= SURE && options[1].score <= RUNNER_UP) continue;
+    out.push({ at: i + 1, options });
+  }
+  return out;
+}
+
+/**
+ * Fix spacing and spelling from the sign recognizer. `guesses` (one entry per character of `raw`)
+ * gives the letters the camera also considered, so Gemma can pick real words from look-alikes.
+ */
+export function cleanTranscript(raw: string, guesses: ReadonlyArray<Guess[] | null> = []): Promise<string> {
+  const unsure = unsureLetters(raw, guesses);
+  return generate("clean", raw, formatLocally(raw), unsure.length > 0 ? { unsure } : {});
 }
 
 /** Short sentences that are easier to sign, same meaning. Falls back to the unchanged text. */
@@ -102,5 +138,5 @@ export function toSignOrder(text: string, signs: string[]): Promise<string> {
   const usable = signs
     .filter((s) => s.length > 0 && s.length <= MAX_SIGN_CHARS && /^[\p{L}\p{N}' -]+$/u.test(s))
     .slice(0, MAX_SIGNS);
-  return generate("sign", text, text, usable);
+  return generate("sign", text, text, { signs: usable });
 }

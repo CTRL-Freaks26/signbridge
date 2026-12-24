@@ -69,7 +69,7 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
   const fix = async () => {
     const id = ++requestId.current;
     setFixing(true);
-    const next = await cleanTranscript(transcript);
+    const next = await cleanTranscript(transcript, recognizer.guessesFor(transcript));
     if (id !== requestId.current) return;
     setFixed(next);
     setFixing(false);

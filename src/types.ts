@@ -12,5 +12,10 @@ export type Prediction = {
   confidence: number;
   /** How far the most similar example is. */
   distance: number;
+  /** The best few labels with their confidence, best first (the label itself included), when known. */
+  others?: Guess[];
 };
+
+/** One label the classifier considered, with how sure it was (0..1). */
+export type Guess = { label: string; confidence: number };
 
