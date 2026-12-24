@@ -15,6 +15,8 @@ import {
   type Lesson,
 } from "../lib/lessons";
 import { isDrawn, MoveFollower } from "../lib/moveCheck";
+import { spanOf } from "../lib/avatar/sentence";
+import { compareSteps, stepsFromCamera, stepsFromClip, WordRecorder, type WordResult } from "../lib/wordCheck";
 import type { Landmark } from "../types";
 import ResetDemo from "./ResetDemo";
 import SignAvatar, { type SignItem } from "./SignAvatar";
@@ -28,6 +30,8 @@ const HINT_MS = 700;
 /** Time to enjoy it before the next sign comes. */
 const NEXT_MS = 1800;
 const TEST_LENGTH = 10;
+/** After a word is scored, the result stays this long before the camera watches for the next try. */
+const WORD_PAUSE_S = 2.5;
 
 const COURSE_KEY = "signbridge.course";
 function savedCourse(): string | null {
@@ -52,6 +56,8 @@ export default function Learn() {
   /** The camera saw the sign being held right. */
   const [passed, setPassed] = useState(false);
   const [hint, setHint] = useState("");
+  /** The last score for a whole word. */
+  const [wordScore, setWordScore] = useState<WordResult | null>(null);
   const [slow, setSlow] = useState(false);
 
   useEffect(() => {
@@ -75,10 +81,9 @@ export default function Learn() {
   const lesson: Lesson | null = test
     ? (test.questions[test.at] ?? null)
     : (lessons.find((l) => l.name === name) ?? lessons.find((l) => !isLearned(l)) ?? lessons[0] ?? null);
-  /** A hand shape that stays still, or a letter drawn in the air. The camera checks both, but not words. */
+  /** A hand shape that stays still, or a letter drawn in the air. */
   const still = lesson?.kind === "letter" && lesson.checked;
   const drawn = lesson?.kind === "letter" && isDrawn(lesson.name);
-  const checked = still || drawn;
   const showing = lesson !== null && (!test || revealed);
 
   /** Everything that belongs to one sign starts again with the next. */
@@ -86,8 +91,11 @@ export default function Learn() {
     setPassed(false);
     setRevealed(false);
     setHint("");
+    setWordScore(null);
     held.current = 0;
     follower.current = null;
+    recorder.current = null;
+    pauseUntil.current = 0;
   };
   const go = (to: Lesson) => {
     setTest(null);
@@ -143,6 +151,17 @@ export default function Learn() {
   }, [load, lessonName]);
   const rate = slow ? 0.5 : 1;
   const wordClip = clip?.name === lessonName ? clip.clip : null;
+  /** The recording as steps to compare with, and how long a try may take. */
+  const reference = useMemo(() => {
+    if (!wordClip) return null;
+    const steps = stepsFromClip(wordClip);
+    if (steps.length < 2) return null;
+    const { from, to } = spanOf("letter", wordClip, "letter");
+    return { steps, longest: Math.min(Math.max(4, (to - from) * 2.5 + 1.5), 10), seconds: to - from };
+  }, [wordClip]);
+  /** Whole words are checked too, once their recording has loaded. */
+  const wordChecked = lesson?.kind === "word" && reference !== null;
+  const checked = still || drawn || wordChecked;
   const item = useMemo((): SignItem | null => {
     if (!showing || !lesson) return null;
     if (lesson.kind === "letter") {
@@ -168,6 +187,8 @@ export default function Learn() {
   const held = useRef(0);
   const hintAt = useRef(0);
   const follower = useRef<MoveFollower | null>(null);
+  const recorder = useRef<WordRecorder | null>(null);
+  const pauseUntil = useRef(0);
   const onHands = (hands: Landmark[][], video: HTMLVideoElement, seconds: number) => {
     if (canvasRef.current) drawHands(canvasRef.current, video, hands);
     if (!checked || passed || !lesson || finished) return;
@@ -180,6 +201,43 @@ export default function Learn() {
       navigator.vibrate?.(40);
       if (!test || !revealed) markLearned(lesson);
     };
+    if (wordChecked && reference) {
+      const now = performance.now() / 1000;
+      if (now < pauseUntil.current) return;
+      recorder.current ??= new WordRecorder(reference.longest);
+      const done = recorder.current.next(hands, aspect, now);
+      const elapsed = recorder.current.elapsed(now);
+      if (!done) {
+        // The ring fills while you sign, about as long as the signer takes.
+        if (elapsed >= 0) {
+          ringRef.current?.style.setProperty("--hold", String(Math.min(elapsed / (reference.seconds + 0.5), 1)));
+        } else if (!wordScore && now * 1000 - hintAt.current > HINT_MS) {
+          hintAt.current = now * 1000;
+          setHint("Sign it when you’re ready, then lower your hands.");
+        }
+        return;
+      }
+      recorder.current = null;
+      pauseUntil.current = now + WORD_PAUSE_S;
+      const result = compareSteps(reference.steps, stepsFromCamera(done));
+      if (!result) {
+        ringRef.current?.style.setProperty("--hold", "0");
+        setHint("That was too short to check. Sign the whole word, then lower your hands.");
+        return;
+      }
+      setWordScore(result);
+      ringRef.current?.style.setProperty("--hold", String(result.score / 100));
+      if (result.ok) return pass();
+      // In a test, saying what was off would give the answer away.
+      setHint(
+        test && !revealed
+          ? `${result.score}% match. Not it yet. Try again.`
+          : `${result.score}% match. ${
+              result.weaker === "shape" ? "Match her hand shape more closely" : "Follow her movement more closely"
+            }, then try again.`,
+      );
+      return;
+    }
     if (drawn) {
       follower.current ??= new MoveFollower(lesson.name);
       const now = performance.now();
@@ -266,7 +324,7 @@ export default function Learn() {
           {running && checked && !finished && (
             <div className="readout">
               <div className="readout-ring" ref={ringRef}>
-                <span>{passed ? "✓" : lesson.name}</span>
+                <span>{passed ? "✓" : lesson.kind === "word" ? (wordScore ? `${wordScore.score}%` : "") : lesson.name}</span>
               </div>
             </div>
           )}
@@ -341,16 +399,20 @@ export default function Learn() {
                   ? "Sign it without looking."
                   : lesson.kind === "letter"
                     ? lesson.tip
-                    : "Watch her, then sign along until your pictures match."}
+                    : wordChecked
+                      ? "Watch her, then sign it. Lower your hands when you finish, and the camera scores it."
+                      : "Watch her, then sign along until your pictures match."}
               </p>
             </div>
             <p className={`lesson-status${passed ? " is-right" : ""}`} role="status">
               {passed
-                ? "That’s it!"
+                ? wordScore
+                  ? `That’s it! ${wordScore.score}% match.`
+                  : "That’s it!"
                 : !checked
                   ? test && !revealed
                     ? "Then press Show me and compare."
-                    : "The camera cannot check words yet, so compare for yourself."
+                    : "The camera cannot check this word, so compare for yourself."
                   : running
                     ? hint
                     : status === "starting" || status === "loading"
@@ -380,7 +442,7 @@ export default function Learn() {
               </div>
             ) : (
               <div className="row is-actions">
-                {!checked && !isLearned(lesson) && (
+                {(!checked || (wordChecked && !running)) && !isLearned(lesson) && (
                   <button
                     type="button"
                     className="btn is-main"

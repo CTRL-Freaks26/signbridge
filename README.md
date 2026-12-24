@@ -17,7 +17,7 @@ License: MIT.
 - **ASL letters from the start.** Sign to text reads A to Z without teaching (`src/lib/aslReader.ts`, which names the data it learned from). On photos from sources it had never seen, about 9 of 10 letters it typed were right; when unsure it waits. Signs you teach come first, and the letters can be turned off.
 - **The signer copies you.** While you sign or teach, the avatar repeats your movement like a mirror, so you see what the camera sees. On large screens you, the signer and the text stand side by side, and she waits there until the camera is on; on phones press **Show signer copying me** (a large first download).
 - **Speech → Sign.** Type text or dictate it; a 3D avatar performs recorded ASL or USL signs, and fingerspells every other word (see below).
-- **Learn.** The signer shows a sign, you copy it, and the camera says which finger to change until you have it. **Test me** asks the same signs from memory. It teaches every recorded USL or ASL word, and the ASL letters. For J and Z it follows the fingertip that draws them (`src/lib/moveCheck.ts`). Words cannot be checked yet: you compare for yourself.
+- **Learn.** The signer shows a sign, you copy it, and the camera says which finger to change until you have it. **Test me** asks the same signs from memory. It teaches every recorded USL or ASL word, and the ASL letters. For J and Z it follows the fingertip that draws them (`src/lib/moveCheck.ts`). Recorded words are checked too: sign the word, lower your hands, and the camera gives a score out of 100 (`src/lib/wordCheck.ts`).
 - **Reset.** Puts the demo back to a first visit: deletes everything saved in this browser, after asking and offering a copy.
 - **Fails open.** If the server has no API key, is not running, the model errors, or the call takes longer than 10 seconds, a local spacing and sentence-case formatter is used instead, so the app never blocks.
 
@@ -142,6 +142,10 @@ grammar.
   ([asl-now](https://huggingface.co/datasets/sid220/asl-now-fingerspelling), MIT). On hands kept apart for testing, a right
   letter passed in about 9 of 10 single pictures and a wrong one in about 1 of 60. M, N, S, T and A look alike to a camera.
 - `src/lib/lessons.ts`: the lessons and the sentence that explains each letter. **A fluent signer still needs to review them.**
+- `src/lib/wordCheck.ts`: checks a whole word. It compares your hand shape and the path and direction of your hands with
+  the signer's recording, lined up with dynamic time warping so speed does not matter, and accepts the word made with
+  either hand leading. 70 or more counts. Both shape and movement must match. The limits are estimates: tune
+  `PASS_SCORE` and the `*_APART` constants on real signers.
 
 ### Recording real signs
 
