@@ -19,14 +19,15 @@ License: MIT.
 - **Speech → Sign.** Type text or dictate it; a 3D avatar performs recorded ASL or USL signs, and fingerspells every other word (see below).
 - **Learn.** The signer shows a sign, you copy it, and the camera says which finger to change until you have it. **Test me** asks the same signs from memory. It teaches every recorded USL or ASL word, and the ASL letters. For J and Z it follows the fingertip that draws them (`src/lib/moveCheck.ts`). Words cannot be checked yet: you compare for yourself.
 - **Reset.** Puts the demo back to a first visit: deletes everything saved in this browser, after asking and offering a copy.
-- **Fails open.** If the server has no API key, the route is not running, the model errors, or the call takes longer than 10 seconds, a local spacing and sentence-case formatter is used instead, so the app never blocks.
+- **Fails open.** If the server has no API key, is not running, the model errors, or the call takes longer than 10 seconds, a local spacing and sentence-case formatter is used instead, so the app never blocks.
 
 ## Tech stack
 
 - React, TypeScript, and Vite
 - MediaPipe hand landmarks and a small in-browser KNN classifier
 - Google Generative Language API (`generateContent`) for Gemma
-- Vercel for static hosting of the Vite build, plus one serverless function (`api/gemma.ts`) that holds the Gemma key
+- A small NestJS server (`server/`) that holds the Gemma key; the site itself is static files
+- Dokploy hosting for both
 
 ## Design
 
@@ -48,29 +49,42 @@ pnpm dev        # http://localhost:5173 (camera needs localhost or https)
 pnpm build      # type-check + production build
 ```
 
-`pnpm dev` runs without Gemma: **Fix spelling** uses the local formatter. To try Gemma locally,
-run the app with the server route through the Vercel CLI:
+`pnpm dev` runs without Gemma: **Fix spelling** uses the local formatter.
+
+### The Gemma server
+
+The Gemma key lives only in `server/`, a small NestJS app. The browser never sees it.
 
 ```bash
-cp .env.example .env   # then put a key in .env; never commit that file
-vercel dev
+cd server
+pnpm install
+cp .env.example .env   # put the key in .env; never commit that file
+pnpm build && GEMMA_API_KEY=your-key pnpm start   # http://localhost:3000
+pnpm test
 ```
 
-```bash
-GEMMA_API_KEY=your-key
-GEMMA_MODEL=gemma-4-26b-a4b-it
-```
+- `POST /api/gemma` with `{ "task": "clean" | "simplify", "text": "..." }` answers `{ "text": "..." }`.
+  It accepts JSON only, text up to 2,000 characters and bodies up to 8 KB, keeps the prompts on the
+  server, and gives up on Gemma after 9 s. Only the site's own addresses may call it from a browser
+  (`ALLOWED_ORIGINS`).
+- `GET /health` answers `{ "status": "ok" }`.
+- Settings: `GEMMA_API_KEY` (required, server only, never with a `VITE_` prefix), `GEMMA_MODEL`
+  (optional, default `gemma-4-26b-a4b-it`; `gemma-4-31b-it` is also available), `ALLOWED_ORIGINS`
+  and `PORT` (optional).
+- The site calls `VITE_GEMMA_API_URL` if it was set when the site was built, otherwise `/api/gemma`
+  on its own address. To try both locally, run the server and start the site with
+  `VITE_GEMMA_API_URL=http://localhost:3000/api/gemma pnpm dev`.
 
-The key is read only by the serverless function in `api/gemma.ts`, never by the browser. Do not
-give it a `VITE_` prefix: Vite puts every `VITE_` value into the public JavaScript.
+### Deploy on Dokploy
 
-The browser calls `POST /api/gemma` with `{ "task": "clean" | "simplify", "text": "..." }`. The
-route checks the input (JSON only, text up to 2,000 characters, body up to 8 KB), adds the prompt on
-the server, and calls
-`https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent`.
+The site is a static Railpack build of the repository root. The server is a second app:
 
-The default model id is `gemma-4-26b-a4b-it` (`gemma-4-31b-it` is also available). If Google
-responds that the model is retired, set `GEMMA_MODEL` to a current Gemma id on the same API.
+1. In the SignBridge project, add an **Application** from this repository, branch `main`.
+2. Build type **Dockerfile**, build path `server`, Dockerfile `Dockerfile`.
+3. Environment: `GEMMA_API_KEY=<your key>`. Deploy.
+4. Domain: the site's own host (for example `signteest.bricedev.online`) with path `/api`,
+   container port `3000`. The site then reaches the server at `/api/gemma` with no other change.
+   Or give the server its own host and set `VITE_GEMMA_API_URL` on the site app, then redeploy it.
 
 `simplifyForSign()` in `src/lib/gemma.ts` rewrites a transcript into short sentences.
 The speech-to-sign panel can call it when that work lands.
@@ -176,7 +190,7 @@ To avoid merge conflicts, only edit files you own. Change `src/types.ts` by team
 | `src/components/SpeechToSign.tsx`    | Teammate B   | Speech recognition and ASL letter cards    |
 | `src/components/SignAvatar.tsx`, `src/components/SignRecorder.tsx`, `src/lib/avatar/`, `src/signs/` | Sign engine | 3D avatar and recorded signs |
 | `src/components/SpeakButton.tsx`     | Teammate B   | Text-to-speech button                      |
-| `src/lib/gemma.ts`, `api/gemma.ts`   | Teammate C   | `cleanTranscript` (Gemma + local fallback) and `simplifyForSign`; server route that holds the key |
+| `src/lib/gemma.ts`, `server/`        | Teammate C   | `cleanTranscript` (Gemma + local fallback) and `simplifyForSign`; the NestJS server that holds the key |
 | `src/App.tsx`, `src/App.css`         | Teammate C   | Header, tabs, cleanup panel, speak         |
 | `README.md`, `CONTRIBUTING.md`, `.env.example`, `vercel.json` | Teammate C | Docs and deploy config          |
 | `src/index.css`, `src/main.tsx`      | Shared       | Coordinate before editing                  |
@@ -201,26 +215,26 @@ type Prediction = { label: string; confidence: number };
 
 ## Deploy on Vercel
 
-`vercel.json` builds with `pnpm build`, publishes `dist`, and rewrites unknown paths (except
-`/api/`) to `index.html` so a refresh still loads the app.
+`vercel.json` builds with `pnpm build`, publishes `dist`, and rewrites unknown paths to
+`index.html` so a refresh still loads the app.
 
 1. Push this repository to GitHub.
 2. Sign in at [vercel.com](https://vercel.com) and choose **Add New → Project**.
 3. Import the repository. Vercel should detect pnpm from `pnpm-lock.yaml`.
 4. Framework preset: **Vite**. Build command: `pnpm build`. Output directory: `dist`.
-5. Add environment variables before the first deploy (no `VITE_` prefix, so they stay on the server):
-   - `GEMMA_API_KEY` — the Gemma key. Only `api/gemma.ts` reads it.
-   - `GEMMA_MODEL` — optional. Defaults to `gemma-4-26b-a4b-it` if unset.
+5. Optional: set `VITE_GEMMA_API_URL` to the Gemma server's address (see **The Gemma server**).
+   The Gemma key never goes on Vercel.
 6. Click **Deploy**. Open the production URL, train or type a short transcript, and press **Fix spelling**.
 7. If an older deploy had `VITE_GEMMA_API_KEY`, delete that variable and rotate the key: it was public.
+
+The live site runs on Dokploy (see above); these Vercel steps are kept for forks.
 
 Command-line deploy:
 
 ```bash
 npm install -g vercel
 vercel login
-vercel env add GEMMA_API_KEY
-vercel env add GEMMA_MODEL
+vercel env add VITE_GEMMA_API_URL
 vercel
 vercel --prod
 ```

@@ -1,0 +1,125 @@
+import "reflect-metadata";
+import { after, before, beforeEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { Test } from "@nestjs/testing";
+import type { NestExpressApplication } from "@nestjs/platform-express";
+import request from "supertest";
+import { AppModule } from "../src/app.module";
+import { configure } from "../src/setup";
+
+const realFetch = globalThis.fetch;
+type Call = { url: string; key: string | null; prompt: string };
+let calls: Call[] = [];
+
+/** Replaces Gemma with a canned reply, so the tests never reach Google. */
+function fakeGemma(reply: () => Promise<Response>) {
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    const body = JSON.parse(String(init?.body)) as { contents: Array<{ parts: Array<{ text: string }> }> };
+    calls.push({ url: String(url), key: headers["x-goog-api-key"] ?? null, prompt: body.contents[0].parts[0].text });
+    return reply();
+  }) as typeof fetch;
+}
+const answer = (text: string) =>
+  new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "thinking", thought: true }, { text }] } }] }));
+
+describe("SignBridge server", () => {
+  let app: NestExpressApplication;
+
+  before(async () => {
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = configure(moduleRef.createNestApplication<NestExpressApplication>({ logger: false }));
+    await app.init();
+  });
+  after(async () => {
+    globalThis.fetch = realFetch;
+    await app.close();
+  });
+  beforeEach(() => {
+    calls = [];
+    process.env.GEMMA_API_KEY = "test-key-not-real";
+    delete process.env.GEMMA_MODEL;
+    fakeGemma(async () => answer("Hello World"));
+  });
+
+  const post = (body: unknown) => request(app.getHttpServer()).post("/api/gemma").send(body as object);
+
+  it("answers /health", async () => {
+    const res = await request(app.getHttpServer()).get("/health");
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { status: "ok" });
+  });
+
+  it("cleans a transcript with the server-side prompt and the key in a header", async () => {
+    const res = await post({ task: "clean", text: "HELLOWORLD" });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { text: "Hello World" });
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /gemma-4-26b-a4b-it:generateContent$/);
+    assert.ok(!calls[0].url.includes("test-key-not-real"));
+    assert.equal(calls[0].key, "test-key-not-real");
+    assert.match(calls[0].prompt, /fingerspelling recognizer[\s\S]*HELLOWORLD$/);
+  });
+
+  it("uses GEMMA_MODEL when set", async () => {
+    process.env.GEMMA_MODEL = "models/gemma-4-31b-it";
+    await post({ task: "simplify", text: "hi" });
+    assert.match(calls[0].url, /\/gemma-4-31b-it:generateContent$/);
+  });
+
+  it("says 503 when the server has no key", async () => {
+    delete process.env.GEMMA_API_KEY;
+    const res = await post({ task: "clean", text: "HI" });
+    assert.equal(res.status, 503);
+    assert.equal(calls.length, 0);
+  });
+
+  it("rejects bad input", async () => {
+    assert.equal((await post({ task: "poem", text: "x" })).status, 400);
+    assert.equal((await post({ task: "clean", text: "   " })).status, 400);
+    assert.equal((await post({ task: "clean", text: "a".repeat(2001) })).status, 400);
+    assert.equal((await post([1, 2])).status, 400);
+    const res = await request(app.getHttpServer())
+      .post("/api/gemma")
+      .set("Content-Type", "application/json")
+      .send("{not json");
+    assert.equal(res.status, 400);
+    assert.equal(calls.length, 0);
+  });
+
+  it("refuses other content types and large bodies", async () => {
+    const text = await request(app.getHttpServer()).post("/api/gemma").set("Content-Type", "text/plain").send("hi");
+    assert.equal(text.status, 415);
+    const big = await post({ task: "clean", text: "a".repeat(9000) });
+    assert.equal(big.status, 413);
+    assert.equal(calls.length, 0);
+  });
+
+  it("hides Google's errors and handles timeouts", async () => {
+    fakeGemma(async () => new Response("{\"error\":{\"message\":\"secret detail\"}}", { status: 500 }));
+    const failed = await post({ task: "clean", text: "HI" });
+    assert.equal(failed.status, 502);
+    assert.ok(!JSON.stringify(failed.body).includes("secret detail"));
+
+    fakeGemma(async () => {
+      throw new DOMException("slow", "TimeoutError");
+    });
+    assert.equal((await post({ task: "clean", text: "HI" })).status, 504);
+
+    fakeGemma(async () => new Response(JSON.stringify({ candidates: [] })));
+    assert.equal((await post({ task: "clean", text: "HI" })).status, 502);
+  });
+
+  it("allows only the site's origins", async () => {
+    const ok = await request(app.getHttpServer())
+      .options("/api/gemma")
+      .set("Origin", "https://signteest.bricedev.online")
+      .set("Access-Control-Request-Method", "POST");
+    assert.equal(ok.headers["access-control-allow-origin"], "https://signteest.bricedev.online");
+    const other = await request(app.getHttpServer())
+      .options("/api/gemma")
+      .set("Origin", "https://evil.example")
+      .set("Access-Control-Request-Method", "POST");
+    assert.equal(other.headers["access-control-allow-origin"], undefined);
+  });
+});

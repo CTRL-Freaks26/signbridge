@@ -1,21 +1,25 @@
 /**
  * Gemma text cleanup for SignBridge.
  *
- * The browser never sees the API key. It calls our own server route, POST /api/gemma
- * (api/gemma.ts), which holds the key in the server-only GEMMA_API_KEY variable and talks to
- * Google. The prompts live on the server too; the browser only says which job it wants.
+ * The browser never sees the API key. It calls our own server (server/, a NestJS app), which holds
+ * the key in its GEMMA_API_KEY variable and talks to Google. The prompts live on the server too;
+ * the browser only says which job it wants.
  *
- * Every call fails open: with no server route (plain `pnpm dev`), no key on the server, a slow
- * or failing API, or a suspicious answer, the caller still gets usable text and never an exception.
+ * Where the server lives: VITE_GEMMA_API_URL at build time (for example
+ * https://api.example.com/api/gemma), or /api/gemma on the same site when it is not set.
+ *
+ * Every call fails open: with no server, no key on the server, a slow or failing API, or a
+ * suspicious answer, the caller still gets usable text and never an exception.
  */
 
-const ROUTE = "/api/gemma";
+// Vite's ImportMetaEnv does not list our key, so cast instead of editing the shared declaration.
+const ROUTE = (import.meta.env as { VITE_GEMMA_API_URL?: string }).VITE_GEMMA_API_URL?.trim() || "/api/gemma";
 
 // Measured: a call usually takes a few seconds but can stall or return a 500. Never let
 // the UI wait longer than this. The server gives up at 9 s, so it can still answer cleanly.
 const TIMEOUT_MS = 10_000;
 
-/** The jobs the server route knows. */
+/** The jobs the server knows. */
 type GemmaTask = "clean" | "simplify";
 
 /**
@@ -34,7 +38,7 @@ export function formatLocally(raw: string): string {
   return /[.!?]$/.test(formatted) ? formatted : `${formatted}.`;
 }
 
-/** One call to our server route. Returns the model's answer text; throws on any failure. */
+/** One call to our server. Returns the model's answer text; throws on any failure. */
 async function askGemma(task: GemmaTask, text: string): Promise<string> {
   const response = await fetch(ROUTE, {
     method: "POST",
@@ -47,12 +51,12 @@ async function askGemma(task: GemmaTask, text: string): Promise<string> {
   const body = (await response.json().catch(() => ({}))) as { text?: unknown; error?: unknown };
   if (!response.ok || typeof body.text !== "string") {
     const detail = typeof body.error === "string" ? ` ${body.error}` : "";
-    throw new Error(`Gemma route failed (${response.status}).${detail}`);
+    throw new Error(`Gemma server failed (${response.status}).${detail}`);
   }
   return body.text.trim();
 }
 
-/** Must match MAX_TEXT_CHARS in api/gemma.ts: longer text is not sent. */
+/** Must match MAX_TEXT_CHARS in server/src/gemma.controller.ts: longer text is not sent. */
 const MAX_TEXT_CHARS = 2000;
 
 // Same input -> same answer, so repeated clicks do not spend API calls.
