@@ -17,6 +17,7 @@ import {
 import { isDrawn, MoveFollower } from "../lib/moveCheck";
 import { spanOf } from "../lib/avatar/sentence";
 import { compareSteps, stepsFromCamera, stepsFromClip, WordRecorder, type WordResult } from "../lib/wordCheck";
+import { onHardLettersChange, readHardLetters, toggleHardLetter } from "../lib/hardLetters";
 import type { Landmark } from "../types";
 import ResetDemo from "./ResetDemo";
 import SignAvatar, { type SignItem } from "./SignAvatar";
@@ -50,6 +51,9 @@ export default function Learn() {
   const [courseId, setCourseId] = useState<CourseId>("asl-letters");
   const [name, setName] = useState("");
   const [learned, setLearned] = useState(readLearned);
+  /** ASL letters flagged as hard, shared with Sign to text. */
+  const [hard, setHard] = useState(readHardLetters);
+  useEffect(() => onHardLettersChange(() => setHard(readHardLetters())), []);
   const [test, setTest] = useState<Test | null>(null);
   /** In a test: the answer was asked for. */
   const [revealed, setRevealed] = useState(false);
@@ -127,6 +131,12 @@ export default function Learn() {
 
   const startTest = () => {
     setTest({ questions: shuffled(lessons).slice(0, TEST_LENGTH), at: 0, right: [] });
+    reset();
+  };
+  const hardLessons = courseId === "asl-letters" ? lessons.filter((l) => hard.has(l.name)) : [];
+  /** Practise only the letters flagged as hard, from memory. */
+  const startHardTest = () => {
+    setTest({ questions: shuffled(hardLessons), at: 0, right: [] });
     reset();
   };
   const answer = (right: boolean) => {
@@ -470,6 +480,21 @@ export default function Learn() {
                   <button type="button" className="btn is-quiet" onClick={startTest}>Test me</button>
                 )
               )}
+              {!test && lesson.kind === "letter" && (
+                <button
+                  type="button"
+                  className="btn is-quiet"
+                  aria-pressed={hard.has(lesson.name)}
+                  onClick={() => setHard(toggleHardLetter(hard, lesson.name))}
+                >
+                  {hard.has(lesson.name) ? "Unflag this letter" : "Flag as hard"}
+                </button>
+              )}
+              {!test && hardLessons.length > 0 && (
+                <button type="button" className="btn is-quiet" onClick={startHardTest}>
+                  Practise hard letters ({hardLessons.length})
+                </button>
+              )}
               {!still && showing && (
                 <button type="button" className="btn is-quiet" aria-pressed={slow} onClick={() => setSlow(!slow)}>
                   {slow ? "Normal speed" : "Slower"}
@@ -486,12 +511,17 @@ export default function Learn() {
                     <li key={l.name}>
                       <button
                         type="button"
-                        className={isLearned(l) ? "is-learned" : undefined}
+                        className={
+                          [isLearned(l) ? "is-learned" : "", l.kind === "letter" && hard.has(l.name) ? "is-flagged" : ""]
+                            .join(" ")
+                            .trim() || undefined
+                        }
                         aria-current={l.name === lesson.name ? "true" : undefined}
-                        aria-label={`${l.name}${isLearned(l) ? ", learned" : ""}`}
+                        aria-label={`${l.name}${isLearned(l) ? ", learned" : ""}${l.kind === "letter" && hard.has(l.name) ? ", flagged as hard" : ""}`}
                         onClick={() => go(l)}
                       >
                         <strong>{l.name}</strong>
+                        {l.kind === "letter" && hard.has(l.name) && <span aria-hidden="true">⚑</span>}
                       </button>
                     </li>
                   ))}

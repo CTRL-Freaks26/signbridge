@@ -300,6 +300,7 @@ details > :last-child { margin-bottom: 1rem; }
 .lesson-list .taught { max-height: none; }
 .taught [aria-current] { outline: 3px solid var(--ink); outline-offset: -3px; }
 .taught .is-learned { background: var(--sun); }
+.taught .is-flagged { box-shadow: inset 0 0 0 2px var(--ink); }
 
 /* ---------- The signer ---------- */
 

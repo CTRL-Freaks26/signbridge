@@ -125,19 +125,36 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
   const taught = signs.length;
   const { asl } = recognizer;
   const knows = taught > 0 || asl;
-  const sign = (name: string, own: boolean) => (
-    <li key={name}>
-      {/* Lights up while the camera sees it. Pressing it teaches it (again). */}
-      <button
-        type="button"
-        className={currentPrediction?.label === name ? "is-seen" : undefined}
-        aria-label={own ? `Teach ${name} again` : `Teach your own ${name}`}
-        onClick={() => teach(name)}
-      >
-        <strong>{name}</strong>
-      </button>
-    </li>
-  );
+  const { hardLetters, flagLetter } = recognizer;
+  /** While on, pressing a letter flags it as hard instead of teaching it. */
+  const [flagging, setFlagging] = useState(false);
+  const isLetter = (name: string) => /^[A-Z]$/.test(name);
+  const sign = (name: string, own: boolean) => {
+    const flagged = hardLetters.has(name);
+    const canFlag = flagging && isLetter(name);
+    return (
+      <li key={name}>
+        {/* Lights up while the camera sees it. Pressing it teaches it (again), or flags it. */}
+        <button
+          type="button"
+          className={[currentPrediction?.label === name ? "is-seen" : "", flagged ? "is-flagged" : ""].join(" ").trim() || undefined}
+          aria-pressed={canFlag ? flagged : undefined}
+          aria-label={
+            canFlag
+              ? `${name}, ${flagged ? "flagged as hard" : "not flagged"}`
+              : own
+                ? `Teach ${name} again${flagged ? " (flagged as hard)" : ""}`
+                : `Teach your own ${name}${flagged ? " (flagged as hard)" : ""}`
+          }
+          onClick={() => (canFlag ? flagLetter(name) : teach(name))}
+        >
+          <strong>{name}</strong>
+          {flagged && <span aria-hidden="true">⚑</span>}
+        </button>
+      </li>
+    );
+  };
+  const flaggedLetters = [...hardLetters].sort();
   const sentence = fixed || transcript;
   const empty = !sentence.trim();
   const cameraOn = status === "loading" || running;
@@ -318,6 +335,46 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
                   <ul className="taught">{signs.map((name) => sign(name, true))}</ul>
                 </div>
               )}
+              <div className="sign-list">
+                <div className="sign-list-head">
+                  <h3>Hard letters</h3>
+                  <button type="button" className="btn is-quiet" aria-pressed={flagging} onClick={() => setFlagging(!flagging)}>
+                    {flagging ? "Done flagging" : "Flag letters"}
+                  </button>
+                </div>
+                {flagging ? (
+                  <p className="number">Press the letters below that the camera gets wrong for you.</p>
+                ) : flaggedLetters.length === 0 ? (
+                  <p className="number">
+                    Flag the letters the camera gets wrong for you. Your own samples are then used first for them.
+                  </p>
+                ) : (
+                  <>
+                    <p className="number">
+                      Teach each one two or three times with your own hand. For these letters your samples come
+                      before the built-in reader. Learn can practise just these.
+                    </p>
+                    <ul className="taught">
+                      {flaggedLetters.map((letter) => {
+                        const mine = recognizer.samplesPerLabel[letter] ?? 0;
+                        return (
+                          <li key={letter}>
+                            <button
+                              type="button"
+                              className={mine > 0 ? "is-learned" : undefined}
+                              aria-label={`Teach your own ${letter}, ${mine > 0 ? "taught" : "not taught yet"}`}
+                              onClick={() => teach(letter)}
+                            >
+                              <strong>{letter}</strong>
+                              <span>{mine > 0 ? "taught" : "teach"}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>
+                )}
+              </div>
               <div className="sign-list">
                 <div className="sign-list-head">
                   <h3>Recorded words</h3>

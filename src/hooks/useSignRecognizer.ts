@@ -7,6 +7,7 @@ import { ASL_CONFIDENCE, loadAslReader, spellingHand, type AslReader } from "../
 import { predict } from "../lib/knn";
 import { MoveFollower } from "../lib/moveCheck";
 import { loadKnownSigns, MOST_LETTERS, SignSpotter } from "../lib/signSpotter";
+import { onHardLettersChange, readHardLetters, toggleHardLetter } from "../lib/hardLetters";
 
 // ---------------------------------------------------------------------------
 // Tuning constants. They are all in one place because you WILL want to tweak them.
@@ -194,6 +195,13 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       aslRef.current = null;
     };
   }, [asl, running]);
+  // ---- Letters flagged as hard: own taught samples come first for them ----
+  const [hardLetters, setHardLetters] = useState(readHardLetters);
+  const hardRef = useRef(hardLetters);
+  hardRef.current = hardLetters;
+  useEffect(() => onHardLettersChange(() => setHardLetters(readHardLetters())), []);
+  const flagLetter = useCallback((letter: string) => setHardLetters(toggleHardLetter(hardRef.current, letter)), []);
+
   // ---- Whole signs: every word recorded in the recorder ----
   const [words, setWords] = useState(wordsChoice);
   /** How many recorded words can be read; null while they load. */
@@ -436,8 +444,10 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
       let prediction = own;
       let needed = MIN_CONFIDENCE;
       const readAsl = aslRef.current;
-      // What someone taught comes first; the ASL letters fill in the rest.
-      if (readAsl && !(sure(own) && own!.distance < SURELY_TAUGHT)) {
+      // What someone taught comes first; the ASL letters fill in the rest. For a letter flagged as
+      // hard, any sure match with their own samples wins: the built-in reader gets it wrong for them.
+      const ownFirst = sure(own) && (own!.distance < SURELY_TAUGHT || hardRef.current.has(own!.label));
+      if (readAsl && !ownFirst) {
         const hand = spellingHand(hands, aspect);
         const drawn = drawnLetter(hand, aspect, now);
         if (drawn) {
@@ -716,6 +726,9 @@ export function useSignRecognizer({ typing }: { typing: boolean }) {
     words,
     chooseWords,
     knownWords,
+    /** Letters flagged as hard, and the way to flag one or take the flag off. */
+    hardLetters,
+    flagLetter,
     videoRef,
     status,
     progress,
