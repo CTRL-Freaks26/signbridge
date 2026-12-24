@@ -3,7 +3,7 @@
 One JSON file per sign: `asl/<word>.json` or `usl/<word>.json`. Phrases use hyphens (`thank-you.json`).
 
 1. Open the app at `#record`, record the sign, check it on the avatar and press **Download**.
-   For many signs, use **Record the list** and then **Download all**.
+   For many signs, use **Record the list** (about 400 everyday words, in groups) and then **Download all**.
 2. Run `pnpm add-signs <downloaded file>`. It puts every sign in the folder of its language.
    Nothing else needs changing.
 

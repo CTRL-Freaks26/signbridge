@@ -14,6 +14,9 @@ import {
 } from "../lib/avatar/signLibrary";
 
 import { nextWord, WORD_LIST } from "../lib/avatar/wordList";
+
+/** Words shown at a time under All words. */
+const WORDS_PER_BATCH = 30;
 import { Bar, Hand, Loader } from "./ui/Hand";
 import { Icon } from "./ui/Icon";
 
@@ -190,6 +193,8 @@ export default function SignRecorder() {
   const ofLanguage = saved.filter((c) => c.language === language);
   const recorded = new Set(ofLanguage.map((c) => signKey(c.word)));
   const listDone = WORD_LIST.filter((w) => recorded.has(signKey(w))).length;
+  /** The list is long, so it opens with a first batch and shows more on request. */
+  const [shownWords, setShownWords] = useState(WORDS_PER_BATCH);
   const recordButton = useRef<HTMLButtonElement | null>(null);
   // After Keep the next word is ready, so Enter or Space should record it.
   useEffect(() => {
@@ -501,9 +506,9 @@ export default function SignRecorder() {
               )}
             </div>
             <details>
-              <summary>All words</summary>
+              <summary>All words ({WORD_LIST.length})</summary>
               <ul className="words">
-                {WORD_LIST.map((w) => {
+                {WORD_LIST.slice(0, Math.max(shownWords, WORD_LIST.findIndex((w) => signKey(w) === signKey(word)) + 1)).map((w) => {
                   const done = recorded.has(signKey(w));
                   return (
                     <li key={w}>
@@ -522,6 +527,22 @@ export default function SignRecorder() {
                   );
                 })}
               </ul>
+              <div className="row is-tight">
+                {shownWords < WORD_LIST.length && (
+                  <button
+                    type="button"
+                    className="btn is-quiet"
+                    onClick={() => setShownWords((n) => n + WORDS_PER_BATCH)}
+                  >
+                    Show more ({WORD_LIST.length - shownWords} left)
+                  </button>
+                )}
+                {shownWords > WORDS_PER_BATCH && (
+                  <button type="button" className="btn is-quiet" onClick={() => setShownWords(WORDS_PER_BATCH)}>
+                    Show fewer
+                  </button>
+                )}
+              </div>
             </details>
           </section>
         )}
