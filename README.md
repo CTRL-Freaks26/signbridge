@@ -49,6 +49,7 @@ Requires Node 20+ and [pnpm](https://pnpm.io).
 pnpm install
 pnpm dev        # http://localhost:5173 (camera needs localhost or https)
 pnpm build      # type-check + production build
+pnpm test       # tests in test/ (the ASL reader on look-alike letters)
 ```
 
 `pnpm dev` runs without Gemma: **Fix spelling** uses the local formatter.

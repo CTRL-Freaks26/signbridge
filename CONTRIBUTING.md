@@ -21,6 +21,7 @@ Do not commit camera recordings of someone's face. Export a dataset with **Expor
 ## Pull request checklist
 
 - [ ] `pnpm build` succeeds.
+- [ ] `pnpm test` passes.
 - [ ] No `.env` file, API key, or face recording is included.
 - [ ] A new sign was taught with **Teach** and tried in Sign → Text/Speech.
 - [ ] The screen is still readable on a phone-width window.
