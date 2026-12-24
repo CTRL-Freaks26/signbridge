@@ -112,6 +112,70 @@ select {
   text-overflow: ellipsis;
 }
 select:disabled, input:disabled { opacity: 0.6; }
+
+/* Our own dropdown (ui/Dropdown.tsx), drawn like the text fields. */
+.dropdown { position: relative; }
+.dropdown.is-compact { display: flex; align-items: center; gap: 0.5rem; font-weight: 650; }
+.dropdown-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  min-width: 0;
+  min-height: 3.5rem;
+  padding: 0 1rem;
+  border: 2px solid var(--ink);
+  border-radius: 0.4rem;
+  background: #fff;
+  color: var(--navy);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+.dropdown-button:disabled { opacity: 0.6; cursor: default; }
+.dropdown-button[aria-expanded="true"] { box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 25%, transparent); }
+.dropdown-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dropdown-arrow { flex: none; width: 0.75rem; height: 0.5rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms var(--ease); }
+.dropdown-button[aria-expanded="true"] .dropdown-arrow { transform: rotate(180deg); }
+.is-compact .dropdown-button { width: 5.5rem; min-height: 2.75rem; padding-inline: 0.7rem; background: transparent; color: var(--ink); }
+@media (max-width: 480px) { .dropdown-label.is-phone-hidden { position: absolute; clip-path: inset(50%); } }
+
+.dropdown-list {
+  position: fixed;
+  z-index: 50;
+  margin: 0;
+  padding: 0.35rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 2px solid var(--navy);
+  border-radius: 0.75rem;
+  background: #fff;
+  color: var(--navy);
+  box-shadow: 0 12px 32px rgb(14 27 77 / 22%);
+  font-weight: 500;
+  animation: drop 140ms var(--ease);
+}
+.dropdown-list[hidden] { display: none; }
+@keyframes drop { from { opacity: 0; transform: translateY(-4px); } }
+.dropdown-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 3rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.45rem;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.dropdown-option.is-active { background: color-mix(in srgb, var(--navy) 10%, transparent); }
+.dropdown-option[aria-selected="true"] { font-weight: 750; }
+.dropdown-check { flex: none; width: 1.25rem; height: 1.25rem; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+@media (forced-colors: active) {
+  .dropdown-option.is-active { outline: 2px solid Highlight; }
+}
 input[type="range"] { width: 100%; height: 2.75rem; accent-color: var(--ink); }
 .composer { display: flex; align-items: end; gap: 0.6rem; }
 .composer .field { flex: 1; }
@@ -503,6 +567,7 @@ dialog { border: 0; color: var(--ink); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 1ms !important; }
   .sheet[open] { animation: none; }
+  .dropdown-list { animation: none; }
   /* Waiting stays visible, without movement across the screen. */
   .hand.is-waiting line { animation: none; }
   .hand.is-waiting, .bar.is-waiting > div { animation: breathe 2s ease-in-out infinite alternate; }

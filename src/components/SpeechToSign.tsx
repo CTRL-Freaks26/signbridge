@@ -14,6 +14,7 @@ import type { SignItem } from './SignAvatar';
 import { Bar, Hand, Loader } from './ui/Hand';
 import { Icon } from './ui/Icon';
 import { Sheet } from './ui/Sheet';
+import { Dropdown } from './ui/Dropdown';
 
 // Loaded only when there is something to sign: the 3D library and avatar are large, and
 // people who only use sign-to-text should not download them.
@@ -434,17 +435,16 @@ const SpeechToSign: React.FC<{ onScreen: boolean }> = ({ onScreen }) => {
                   {processedText === ordered ? 'Use my words' : 'Use sign order'}
                 </button>
               )}
-              <label className="speed push">
-                <span>Speed</span>
-                <select
+              <div className="speed push">
+                <Dropdown
+                  compact
+                  hideLabelOnPhone
+                  label="Speed"
                   value={signRate}
-                  onChange={(e) => setSignRate(Number(e.target.value))}
-                >
-                  {SPEEDS.map((n) => (
-                    <option key={n} value={n}>{n}×</option>
-                  ))}
-                </select>
-              </label>
+                  onChange={setSignRate}
+                  options={SPEEDS.map((n) => ({ value: n, label: `${n}×` }))}
+                />
+              </div>
             </div>
           </>
         ) : (
@@ -498,27 +498,27 @@ const SpeechToSign: React.FC<{ onScreen: boolean }> = ({ onScreen }) => {
       </div>
 
       <Sheet open={settings} onClose={() => setSettings(false)} title="Languages">
-        <label className="field">
-          The signer uses
-          <select value={signLanguage} onChange={(e) => setSignLanguage(e.target.value as SignLanguage)}>
-            {Object.entries(LANGUAGE_NAMES).map(([id, name]) => (
-              <option key={id} value={id}>{name}</option>
-            ))}
-          </select>
-        </label>
+        <Dropdown
+          label="The signer uses"
+          value={signLanguage}
+          onChange={setSignLanguage}
+          options={(Object.entries(LANGUAGE_NAMES) as [SignLanguage, string][]).map(([id, name]) => ({ value: id, label: name }))}
+        />
         <p className="hint">
           Words without a recorded sign are spelled letter by letter
           {signLanguage === 'usl' ? ', with ASL letters for now' : ''}.{' '}
           <a href="#record">Record a sign</a>
         </p>
-        <label className="field">
-          You speak
-          <select value={language} onChange={(e) => setLanguage(e.target.value)}>
-            <option value="en-US">English (US)</option>
-            <option value="en-GB">English (UK)</option>
-            <option value="sw">Swahili</option>
-          </select>
-        </label>
+        <Dropdown
+          label="You speak"
+          value={language}
+          onChange={setLanguage}
+          options={[
+            { value: 'en-US', label: 'English (US)' },
+            { value: 'en-GB', label: 'English (UK)' },
+            { value: 'sw', label: 'Swahili' },
+          ]}
+        />
       </Sheet>
     </section>
   );

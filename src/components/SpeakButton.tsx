@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon } from "./ui/Icon";
+import { Dropdown } from "./ui/Dropdown";
 import { Sheet } from "./ui/Sheet";
 
 /** Some in-app browsers on phones have no speech at all. */
@@ -57,17 +58,18 @@ export default function SpeakButton({ text }: { text: string }) {
         <Icon name="settings" />
       </button>
       <Sheet open={settings} onClose={() => setSettings(false)} title="Voice settings">
-        <label className="field">
-          Voice
-          <select value={voiceName} onChange={(e) => setVoiceName(e.target.value)}>
-            <option value="">Device default</option>
-            {voices.map((v) => (
-              <option key={v.voiceURI} value={v.name}>
-                {v.name} ({v.lang})
-              </option>
-            ))}
-          </select>
-        </label>
+        <Dropdown
+          label="Voice"
+          value={voiceName}
+          onChange={setVoiceName}
+          options={[
+            { value: "", label: "Device default" },
+            // A device can list the same voice twice; show it once.
+            ...voices
+              .filter((v, i) => voices.findIndex((w) => w.name === v.name) === i)
+              .map((v) => ({ value: v.name, label: `${v.name} (${v.lang})` })),
+          ]}
+        />
         <label className="field">
           <span>
             Speed <span className="number">{rate}×</span>

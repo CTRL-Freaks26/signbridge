@@ -20,6 +20,7 @@ import { nextWord, WORD_LIST } from "../lib/avatar/wordList";
 const WORDS_PER_BATCH = 30;
 import { Bar, Hand, Loader } from "./ui/Hand";
 import { Icon } from "./ui/Icon";
+import { Dropdown } from "./ui/Dropdown";
 
 const SignAvatar = lazy(() => import("./SignAvatar"));
 
@@ -397,29 +398,23 @@ export default function SignRecorder() {
               />
             </label>
             <div className="field-pair">
-              <label className="field">
-                Sign language
-                <select
-                  value={language}
-                  onChange={(e) => {
-                    setLanguage(e.target.value as SignLanguage);
-                    setListing(false); // each language has its own progress
-                  }}
-                  disabled={busy}
-                >
-                  {Object.entries(LANGUAGE_NAMES).map(([id, name]) => (
-                    <option key={id} value={id}>{name}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                Film for
-                <select value={seconds} onChange={(e) => setSeconds(Number(e.target.value))} disabled={busy}>
-                  {LENGTHS.map((n) => (
-                    <option key={n} value={n}>{n} seconds</option>
-                  ))}
-                </select>
-              </label>
+              <Dropdown
+                label="Sign language"
+                value={language}
+                onChange={(id) => {
+                  setLanguage(id);
+                  setListing(false); // each language has its own progress
+                }}
+                disabled={busy}
+                options={(Object.entries(LANGUAGE_NAMES) as [SignLanguage, string][]).map(([id, name]) => ({ value: id, label: name }))}
+              />
+              <Dropdown
+                label="Film for"
+                value={seconds}
+                onChange={setSeconds}
+                disabled={busy}
+                options={LENGTHS.map((n) => ({ value: n, label: `${n} seconds` }))}
+              />
             </div>
             <div className="row is-actions record-bar">
               <button
