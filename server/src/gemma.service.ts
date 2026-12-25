@@ -31,14 +31,39 @@ that fits better. Never use a letter that is not typed or listed.`;
 
 const DEFAULT_MODEL = "gemma-4-26b-a4b-it";
 const GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
-/** Stop waiting a little before the browser gives up (10 s), so it still gets a clean answer. */
+/** One try at Gemma waits at most this long. */
 export const TIMEOUT_MS = 9_000;
+/** All tries together stop here, a little before the browser gives up (23 s), so it still gets a clean answer. */
+export const BUDGET_MS = 20_000;
+/** Google answers these when Gemma is overloaded or briefly broken: worth another try. */
+const TRY_AGAIN = new Set([429, 500, 502, 503, 504]);
+const ATTEMPTS = 3;
+/** Waits before the second and third try. GEMMA_RETRY_DELAY_MS overrides both (tests use 1). */
+const DELAYS_MS = [700, 1_500];
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 type GemmaResponse = {
   candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
 };
 
-const fail = (status: HttpStatus, error: string) => new HttpException({ error }, status);
+/**
+ * Every failure answers 503 with JSON. Cloudflare swaps an origin 502 or 504 for its own HTML page,
+ * which the app can't read, so those codes are not used. `code` tells the app what to say:
+ * busy (Gemma overloaded or slow, try again soon) or unavailable (anything else).
+ */
+type FailCode = "busy" | "unavailable";
+const fail = (code: FailCode, error: string) => new HttpException({ error, code }, HttpStatus.SERVICE_UNAVAILABLE);
+
+/** A failed try: whether another try could help. */
+class TryFailed extends Error {
+  constructor(
+    readonly retry: boolean,
+    readonly why: string,
+  ) {
+    super(why);
+  }
+}
 
 /** The whole request to Gemma: the job, then the text. For "sign", the signs the avatar knows. */
 export function prompt(task: GemmaTask, text: string, signs: string[], unsure: Unsure[] = []): string {
@@ -57,39 +82,65 @@ export function prompt(task: GemmaTask, text: string, signs: string[], unsure: U
 export class GemmaService {
   private readonly logger = new Logger(GemmaService.name);
 
-  /** Asks Gemma for one job. Throws an HttpException with { error } on any failure. */
+  /**
+   * Asks Gemma for one job, trying up to three times when Google says it is busy or does not answer
+   * in time. Throws an HttpException (503 with { error, code }) on any failure.
+   */
   async run(task: GemmaTask, text: string, signs: string[] = [], unsure: Unsure[] = []): Promise<string> {
     // Read on every call, so a changed variable works after a restart and tests can set it.
     const apiKey = process.env.GEMMA_API_KEY?.trim();
-    if (!apiKey) throw fail(HttpStatus.SERVICE_UNAVAILABLE, "Gemma is not configured on the server.");
+    if (!apiKey) throw fail("unavailable", "Gemma is not configured on the server.");
     const model = (process.env.GEMMA_MODEL?.trim() || DEFAULT_MODEL).replace(/^models\//, "");
+    const body = JSON.stringify({
+      contents: [{ parts: [{ text: prompt(task, text, signs, unsure) }] }],
+      // Gemma 4 "thinks" before answering and thinking tokens count against the limit
+      // (a short answer needed ~1,700 in testing), so keep plenty of headroom.
+      generationConfig: { temperature: 0.1, maxOutputTokens: 4096 },
+    });
+    const delayOverride = Number(process.env.GEMMA_RETRY_DELAY_MS);
+    const deadline = Date.now() + BUDGET_MS;
 
+    let last = new TryFailed(true, "Gemma request failed.");
+    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+      if (attempt > 1) {
+        const wait = Number.isFinite(delayOverride) && delayOverride >= 0 ? delayOverride : DELAYS_MS[attempt - 2];
+        // Not enough time left for a wait and a useful try: stop now.
+        if (Date.now() + wait + 1_000 > deadline) break;
+        await sleep(wait);
+      }
+      try {
+        return await this.once(model, apiKey, body, Math.min(TIMEOUT_MS, deadline - Date.now()));
+      } catch (err) {
+        if (!(err instanceof TryFailed)) throw err;
+        last = err;
+        this.logger.warn(`Gemma try ${attempt} of ${ATTEMPTS}: ${err.why}`);
+        if (!err.retry) break;
+      }
+    }
+    throw last.retry
+      ? fail("busy", "Gemma is busy. Try again in a minute.")
+      : fail("unavailable", "Gemma could not answer.");
+  }
+
+  /** One try. Throws TryFailed. */
+  private async once(model: string, apiKey: string, body: string, timeoutMs: number): Promise<string> {
     let response: Response;
     try {
       response = await fetch(`${GENERATE_URL}/${encodeURIComponent(model)}:generateContent`, {
         method: "POST",
         // Header rather than ?key= so the key is never written into a URL or a log line.
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt(task, text, signs, unsure) }] }],
-          // Gemma 4 "thinks" before answering and thinking tokens count against the limit
-          // (a short answer needed ~1,700 in testing), so keep plenty of headroom.
-          generationConfig: { temperature: 0.1, maxOutputTokens: 4096 },
-        }),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        body,
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
       const timedOut = err instanceof DOMException && err.name === "TimeoutError";
-      this.logger.warn(timedOut ? "Gemma request timed out." : "Gemma request errored.");
-      throw timedOut
-        ? fail(HttpStatus.GATEWAY_TIMEOUT, "Gemma took too long.")
-        : fail(HttpStatus.BAD_GATEWAY, "Gemma request failed.");
+      throw new TryFailed(true, timedOut ? "timed out." : "request errored.");
     }
 
     if (!response.ok) {
       // Log the status only. Google's error text is not passed on to the browser.
-      this.logger.warn(`Gemma request failed (${response.status}).`);
-      throw fail(HttpStatus.BAD_GATEWAY, "Gemma request failed.");
+      throw new TryFailed(TRY_AGAIN.has(response.status), `failed (${response.status}).`);
     }
 
     const data = (await response.json().catch(() => ({}))) as GemmaResponse;
@@ -100,7 +151,7 @@ export class GemmaService {
       .map((p) => p.text)
       .join("")
       .trim();
-    if (!answer) throw fail(HttpStatus.BAD_GATEWAY, "Gemma returned no text.");
+    if (!answer) throw new TryFailed(true, "returned no text.");
     return answer;
   }
 }

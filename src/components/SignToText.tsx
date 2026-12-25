@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore } fro
 import { useLiveCopy } from "../hooks/useLiveCopy";
 import { SAMPLES_PER_RECORDING, useSignRecognizer } from "../hooks/useSignRecognizer";
 import { drawHands } from "../lib/drawHands";
-import { cleanTranscript } from "../lib/gemma";
+import { fixSpelling, type GemmaFailure } from "../lib/gemma";
 import BigText from "./BigText";
 import SpeakButton from "./SpeakButton";
 import TeachSigns from "./TeachSigns";
@@ -41,6 +41,13 @@ const FIRST_SIGNS = ["A", "B", "C", "L", "Y", "I love you"];
 const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
 
 /** `onScreen`: false while the other direction shows. Nothing needs tracking then. */
+/** What to say when spelling help gives no answer. The text is never changed then. */
+const FIX_FAILED: Record<GemmaFailure, string> = {
+  busy: "Spelling help is busy right now, so your text was not changed. Try again in a minute.",
+  unavailable: "Spelling help could not be reached, so your text was not changed. Try again later.",
+  "too-long": "This text is too long for spelling help. Clear some of it and try again.",
+};
+
 export default function SignToText({ onScreen }: { onScreen: boolean }) {
   const [teaching, setTeaching] = useState(false);
   /** The name already filled in when teaching opens. */
@@ -58,20 +65,25 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
   // ---- Spelling fixes ----
   const [fixed, setFixed] = useState("");
   const [fixing, setFixing] = useState(false);
+  const [fixFailed, setFixFailed] = useState<GemmaFailure | null>(null);
   // Drops a reply that belongs to an older text.
   const requestId = useRef(0);
   useEffect(() => {
     requestId.current++;
     setFixing(false);
     setFixed("");
+    setFixFailed(null);
   }, [transcript]);
 
   const fix = async () => {
     const id = ++requestId.current;
     setFixing(true);
-    const next = await cleanTranscript(transcript, recognizer.guessesFor(transcript));
+    setFixFailed(null);
+    const result = await fixSpelling(transcript, recognizer.guessesFor(transcript));
     if (id !== requestId.current) return;
-    setFixed(next);
+    // On failure the text stays exactly as typed, and a message says why.
+    if ("failed" in result) setFixFailed(result.failed);
+    else setFixed(result.text);
     setFixing(false);
   };
 
@@ -326,9 +338,14 @@ export default function SignToText({ onScreen }: { onScreen: boolean }) {
                   onClick={fixed ? () => setFixed("") : fix}
                   disabled={empty || fixing}
                 >
-                  {fixing ? "Fixing…" : fixed ? "Show original" : "Fix spelling"}
+                  {fixing ? "Fixing…" : fixed ? "Show original" : fixFailed ? "Try again" : "Fix spelling"}
                 </button>
               </div>
+              {fixFailed && (
+                <p className="hint fix-note" role="alert">
+                  {FIX_FAILED[fixFailed]}
+                </p>
+              )}
               {taught > 0 && (
                 <div className="sign-list">
                   <h3>Signs you taught</h3>

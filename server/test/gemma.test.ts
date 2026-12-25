@@ -38,6 +38,7 @@ describe("SignBridge server", () => {
   beforeEach(() => {
     calls = [];
     process.env.GEMMA_API_KEY = "test-key-not-real";
+    process.env.GEMMA_RETRY_DELAY_MS = "1";
     delete process.env.GEMMA_MODEL;
     fakeGemma(async () => answer("Hello World"));
   });
@@ -95,19 +96,39 @@ describe("SignBridge server", () => {
     assert.equal(calls.length, 0);
   });
 
-  it("hides Google's errors and handles timeouts", async () => {
+  it("hides Google's errors and answers every failure as JSON the app can read", async () => {
     fakeGemma(async () => new Response("{\"error\":{\"message\":\"secret detail\"}}", { status: 500 }));
     const failed = await post({ task: "clean", text: "HI" });
-    assert.equal(failed.status, 502);
+    assert.equal(failed.status, 503);
+    assert.equal(failed.body.code, "busy");
     assert.ok(!JSON.stringify(failed.body).includes("secret detail"));
 
     fakeGemma(async () => {
       throw new DOMException("slow", "TimeoutError");
     });
-    assert.equal((await post({ task: "clean", text: "HI" })).status, 504);
+    const slow = await post({ task: "clean", text: "HI" });
+    assert.deepEqual([slow.status, slow.body.code], [503, "busy"]);
 
     fakeGemma(async () => new Response(JSON.stringify({ candidates: [] })));
-    assert.equal((await post({ task: "clean", text: "HI" })).status, 502);
+    assert.equal((await post({ task: "clean", text: "HI" })).status, 503);
+  });
+
+  it("tries again when Gemma is overloaded, up to three times", async () => {
+    let tries = 0;
+    fakeGemma(async () => (++tries < 3 ? new Response("{}", { status: 503 }) : answer("Hello World")));
+    const res = await post({ task: "clean", text: "HELLOWORLD" });
+    assert.deepEqual([res.status, res.body.text, tries], [200, "Hello World", 3]);
+
+    calls = [];
+    fakeGemma(async () => new Response("{}", { status: 503 }));
+    const busy = await post({ task: "clean", text: "HELLOWORLD" });
+    assert.deepEqual([busy.status, busy.body.code, calls.length], [503, "busy", 3]);
+  });
+
+  it("does not try again when Google refuses the request itself", async () => {
+    fakeGemma(async () => new Response("{}", { status: 400 }));
+    const res = await post({ task: "clean", text: "HI" });
+    assert.deepEqual([res.status, res.body.code, calls.length], [503, "unavailable", 1]);
   });
 
   it("rewrites into sign order with the known signs in the prompt", async () => {

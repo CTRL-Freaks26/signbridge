@@ -185,6 +185,8 @@ input[type="range"] { width: 100%; height: 2.75rem; accent-color: var(--ink); }
 .notice { display: flex; flex-wrap: wrap; align-items: center; column-gap: 0.5rem; font-weight: 550; text-wrap: pretty; }
 .notice:empty { display: none; }
 .hint { font-size: 1rem; text-wrap: pretty; }
+/* Spelling help gave no answer: said plainly, under the buttons. */
+.fix-note { font-weight: 600; }
 /* Speak while the voice server makes the audio: a small turning ring, then the words. */
 .btn.is-preparing { gap: 0.6rem; }
 .spinner {

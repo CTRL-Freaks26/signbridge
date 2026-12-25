@@ -8,8 +8,9 @@
  * Where the server lives: VITE_GEMMA_API_URL at build time (for example
  * https://api.example.com/api/gemma), or /api/gemma on the same site when it is not set.
  *
- * Every call fails open: with no server, no key on the server, a slow or failing API, or a
- * suspicious answer, the caller still gets usable text and never an exception.
+ * Sign order fails open: with no server, a slow or failing API, or a suspicious answer, the caller
+ * gets the unchanged text. Spelling help says when it failed (fixSpelling), so the app can tell the
+ * user instead of showing unchanged text as if it were fixed.
  */
 
 // Vite's ImportMetaEnv does not list our key, so cast instead of editing the shared declaration.
@@ -17,9 +18,19 @@ import type { Guess } from "../types";
 
 const ROUTE = (import.meta.env as { VITE_GEMMA_API_URL?: string }).VITE_GEMMA_API_URL?.trim() || "/api/gemma";
 
-// Measured: a call usually takes a few seconds but can stall or return a 500. Never let
-// the UI wait longer than this. The server gives up at 9 s, so it can still answer cleanly.
-const TIMEOUT_MS = 10_000;
+// Measured: a call usually takes a few seconds but can stall or say it is overloaded. The server
+// tries Gemma up to three times within 20 s, so wait a little longer than that for its answer.
+const TIMEOUT_MS = 23_000;
+
+/** Why spelling help gave no answer. */
+export type GemmaFailure = "busy" | "unavailable" | "too-long";
+
+/** A failed call to our server, with what the app should tell the user. */
+class GemmaError extends Error {
+  constructor(readonly reason: GemmaFailure) {
+    super(`Gemma: ${reason}`);
+  }
+}
 
 /** The jobs the server knows. */
 type GemmaTask = "clean" | "simplify" | "sign";
@@ -45,18 +56,26 @@ export function formatLocally(raw: string): string {
 type Unsure = { at: number; options: Array<{ letter: string; score: number }> };
 
 async function askGemma(task: GemmaTask, text: string, extra: Record<string, unknown>): Promise<string> {
-  const response = await fetch(ROUTE, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ task, text, ...extra }),
-    // Rejects if there is no answer in time, so a hung request cannot leave a button spinning.
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
+  let response: Response;
+  try {
+    response = await fetch(ROUTE, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ task, text, ...extra }),
+      // Rejects if there is no answer in time, so a hung request cannot leave a button spinning.
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (err) {
+    // Timed out, offline, or the server could not be reached.
+    const timedOut = err instanceof DOMException && err.name === "TimeoutError";
+    throw new GemmaError(timedOut ? "busy" : "unavailable");
+  }
 
-  const body = (await response.json().catch(() => ({}))) as { text?: unknown; error?: unknown };
+  // A proxy's error page is HTML, not JSON: treat it like any other failure.
+  const body = (await response.json().catch(() => ({}))) as { text?: unknown; code?: unknown };
   if (!response.ok || typeof body.text !== "string") {
-    const detail = typeof body.error === "string" ? ` ${body.error}` : "";
-    throw new Error(`Gemma server failed (${response.status}).${detail}`);
+    const busy = body.code === "busy" || [429, 502, 504].includes(response.status);
+    throw new GemmaError(busy ? "busy" : "unavailable");
   }
   return body.text.trim();
 }
@@ -73,26 +92,28 @@ const RUNNER_UP = 0.1;
 // Same input -> same answer, so repeated clicks do not spend API calls.
 const cache = new Map<string, string>();
 
-async function generate(
-  task: GemmaTask,
-  input: string,
-  fallback: string,
-  extra: Record<string, unknown> = {},
-): Promise<string> {
-  if (!input.trim() || input.length > MAX_TEXT_CHARS) return fallback;
+/** Asks the server for one job. Throws GemmaError when there is no usable answer. */
+async function generate(task: GemmaTask, input: string, extra: Record<string, unknown> = {}): Promise<string> {
+  if (!input.trim()) throw new GemmaError("unavailable");
+  if (input.length > MAX_TEXT_CHARS) throw new GemmaError("too-long");
 
   const cacheKey = `${task}\u0000${input}\u0000${JSON.stringify(extra)}`;
   const cached = cache.get(cacheKey);
   if (cached) return cached;
 
+  const answer = await askGemma(task, input, extra);
+  // Guard against a runaway or empty answer: a rewrite should never be much longer than the input.
+  if (!answer || answer.length > input.length * 2 + 20) throw new GemmaError("unavailable");
+  cache.set(cacheKey, answer);
+  return answer;
+}
+
+/** For jobs that quietly keep the user's words when Gemma fails. */
+async function generateOr(task: GemmaTask, input: string, fallback: string, extra: Record<string, unknown> = {}) {
   try {
-    const answer = await askGemma(task, input, extra);
-    // Guard against a runaway or empty answer: a rewrite should never be much longer than the input.
-    if (!answer || answer.length > input.length * 2 + 20) return fallback;
-    cache.set(cacheKey, answer);
-    return answer;
+    return await generate(task, input, extra);
   } catch (err) {
-    console.warn("SignBridge: Gemma call failed. Using the local fallback.", err);
+    console.warn(`SignBridge: Gemma ${task} failed. Keeping the text as it is.`, err);
     return fallback;
   }
 }
@@ -118,15 +139,24 @@ export function unsureLetters(raw: string, guesses: ReadonlyArray<Guess[] | null
 /**
  * Fix spacing and spelling from the sign recognizer. `guesses` (one entry per character of `raw`)
  * gives the letters the camera also considered, so Gemma can pick real words from look-alikes.
+ * Says why when there is no answer, so the app can tell the user and leave the text as it is.
  */
-export function cleanTranscript(raw: string, guesses: ReadonlyArray<Guess[] | null> = []): Promise<string> {
+export async function fixSpelling(
+  raw: string,
+  guesses: ReadonlyArray<Guess[] | null> = [],
+): Promise<{ text: string } | { failed: GemmaFailure }> {
   const unsure = unsureLetters(raw, guesses);
-  return generate("clean", raw, formatLocally(raw), unsure.length > 0 ? { unsure } : {});
+  try {
+    return { text: await generate("clean", raw, unsure.length > 0 ? { unsure } : {}) };
+  } catch (err) {
+    console.warn("SignBridge: spelling help failed.", err);
+    return { failed: err instanceof GemmaError ? err.reason : "unavailable" };
+  }
 }
 
 /** Short sentences that are easier to sign, same meaning. Falls back to the unchanged text. */
 export function simplifyForSign(text: string): Promise<string> {
-  return generate("simplify", text, text);
+  return generateOr("simplify", text, text);
 }
 
 /**
@@ -138,5 +168,5 @@ export function toSignOrder(text: string, signs: string[]): Promise<string> {
   const usable = signs
     .filter((s) => s.length > 0 && s.length <= MAX_SIGN_CHARS && /^[\p{L}\p{N}' -]+$/u.test(s))
     .slice(0, MAX_SIGNS);
-  return generate("sign", text, text, { signs: usable });
+  return generateOr("sign", text, text, { signs: usable });
 }
