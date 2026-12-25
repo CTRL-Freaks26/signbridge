@@ -3,6 +3,7 @@ import * as THREE from "three";
 import type { Finger, HandPose, Thumb, Vec3 } from "./aslPoses";
 import { neutralFace, readFaces, toFaceKey, CALM_FACE, type FaceFrame, type FaceKey } from "./face";
 import type { ClipFrame, SignClip } from "./signClip";
+import { HIDDEN_BY_OTHER, mirrorPoint, shownHands, wristGap } from "./shownHands";
 
 export type Side = "left" | "right";
 const SIDES: Side[] = ["left", "right"];
@@ -45,7 +46,7 @@ const BODY = {
 
 const v = (p: Vec3) => new THREE.Vector3(...p);
 const arr = (p: THREE.Vector3): Vec3 => [p.x, p.y, p.z];
-const mirror = (p: Vec3): Vec3 => [-p[0], p[1], p[2]];
+const mirror = mirrorPoint;
 const deg = THREE.MathUtils.radToDeg;
 const clamp = THREE.MathUtils.clamp;
 
@@ -94,40 +95,6 @@ export function trimClip(clip: SignClip): SignClip {
 
   const kept = frames.slice(Math.max(0, first - PADDING), last + 1 + PADDING);
   return { ...clip, frames: kept.map((f) => ({ ...f, t: f.t - kept[0].t })) };
-}
-
-/**
- * Gaussian average over neighbouring frames. Because the whole recording exists already we can
- * look forwards as well as backwards, so this removes jitter without making the motion lag.
- */
-function smooth(track: Vec3[][], sigma: number): Vec3[][] {
-  const reach = Math.ceil(sigma * 2.5);
-  return track.map((points, i) =>
-    points.map((_, p) => {
-      const sum = new THREE.Vector3();
-      let total = 0;
-      for (let j = Math.max(0, i - reach); j <= Math.min(track.length - 1, i + reach); j++) {
-        const w = Math.exp(-((j - i) ** 2) / (2 * sigma * sigma));
-        sum.addScaledVector(v(track[j][p]), w);
-        total += w;
-      }
-      return arr(sum.divideScalar(total));
-    }),
-  );
-}
-
-/** Fill frames where the hand was lost: blend across gaps, hold at the ends. */
-function fillGaps(track: (Vec3[] | null)[]): Vec3[][] | null {
-  const seen = track.flatMap((h, i) => (h ? [i] : []));
-  // Seen only for an instant: more likely a false detection than part of the sign.
-  if (seen.length < Math.max(3, track.length * 0.15)) return null;
-  return track.map((h, i) => {
-    if (h) return h;
-    const before = seen.findLast((s) => s < i) ?? seen[0];
-    const after = seen.find((s) => s > i) ?? seen[seen.length - 1];
-    const k = after === before ? 0 : clamp((i - before) / (after - before), 0, 1);
-    return track[before]!.map((p, n) => arr(v(p).lerp(v(track[after]![n]), k)));
-  });
 }
 
 /** Read finger angles and hand direction from 21 points of a (mirrored to) right hand. */
@@ -194,9 +161,6 @@ function armKey({ side, body }: ArmSide, hand: Vec3[], armLength: number): ArmKe
 /** 1 at or below `near`, 0 at or above `far`, smooth in between. */
 const closeness = (d: number, near: number, far: number) => 1 - THREE.MathUtils.smoothstep(d, near, far);
 
-const wristGap = (body: Vec3[]) => v(body[BODY.left.wrist]).distanceTo(v(body[BODY.right.wrist]));
-/** Wrists this close (metres) while a hand is not seen: it is behind or inside the other one. */
-const HIDDEN_BY_OTHER = 0.25;
 
 /** How the hands meet in one frame, or null when they are apart. */
 function readTogether(
@@ -244,21 +208,11 @@ function readTogether(
 
 /** Turn a recording into arm positions and hand shapes that fit any avatar. */
 export function toMotion(clip: SignClip): Motion {
-  const body = smooth(clip.frames.map((f) => f.body), 1.6);
+  // The same hands the Learn word check marks against (shownHands.ts).
+  const { body, left, right } = shownHands(clip);
   // One arm length for the whole clip, so depth noise cannot make the avatar "breathe".
   const armLength =
     median(body.flatMap((b) => SIDES.map((side) => measureArm({ side, body: b })))) || 0.5;
-  const filled = { left: fillGaps(clip.frames.map((f) => f.left)), right: fillGaps(clip.frames.map((f) => f.right)) };
-  // Clasped hands often look like ONE hand to the tracker. If the other one is never seen but
-  // its wrist stays close, it is there: give it the mirrored shape. Otherwise the sign is
-  // one-handed, and the unseen arm rests.
-  const hidden = body.filter((b) => wristGap(b) < HIDDEN_BY_OTHER).length > body.length * 0.3;
-  if (hidden) {
-    filled.left ??= filled.right?.map((h) => h.map(mirror)) ?? null;
-    filled.right ??= filled.left?.map((h) => h.map(mirror)) ?? null;
-  }
-  const left = filled.left && smooth(filled.left, 1);
-  const right = filled.right && smooth(filled.right, 1);
   const arm = (side: Side, hands: Vec3[][] | null) =>
     hands && body.map((b, i) => armKey({ side, body: b }, hands[i], armLength));
   const times = clip.frames.map((f) => f.t);

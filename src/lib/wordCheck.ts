@@ -7,6 +7,9 @@
  * time warping then lines the two up, so signing slower, faster or pausing does not count against
  * you; only shape and path do.
  *
+ * The recording is read through shownHands.ts, the same hands the avatar shows, so the learner is
+ * marked against what they see and copy.
+ *
  * The camera on the Learn screen sees hands only, not shoulders, so the path is compared by its
  * shape and size, not by where it sits on the body.
  */
@@ -14,6 +17,7 @@ import type { Landmark } from "../types";
 import type { Vec3 } from "./avatar/aslPoses";
 import { spanOf } from "./avatar/sentence";
 import type { SignClip } from "./avatar/signClip";
+import { shownHands } from "./avatar/shownHands";
 import { readShape } from "./handCheck";
 
 type Point = { x: number; y: number };
@@ -89,10 +93,16 @@ function thin<T>(list: T[], most: number): T[] {
   return Array.from({ length: most }, (_, i) => list[Math.round((i * (list.length - 1)) / (most - 1))]);
 }
 
-/** The recorded sign as steps: only the sign itself, without raising and lowering the hands. */
+/**
+ * The recorded sign as steps: only the sign itself, without raising and lowering the hands.
+ * It reads the hands exactly as the avatar shows them (shownHands.ts): tracking gaps filled,
+ * false detections dropped, a hand hidden in the other one given back, and jitter smoothed. The
+ * raw recording differs from what the learner sees and copies, which made a faithful copy of the
+ * avatar score lower than it should.
+ */
 export function stepsFromClip(clip: SignClip): Step[] {
   const { from, to } = spanOf("letter", clip, "letter");
-  const frames = clip.frames.filter((f) => f.t >= from && f.t <= to && (f.left || f.right));
+  const shown = shownHands(clip);
   const hand = (points: Vec3[] | null, wrist: Vec3) => {
     if (!points) return null;
     // Back to the camera's own axes (y down, z away), which readShape expects.
@@ -100,12 +110,13 @@ export function stepsFromClip(clip: SignClip): Step[] {
     const flat = points.map(([x, y]) => P(x, y));
     return { shape: readShape(asSeen, 1), wrist: P(wrist[0], wrist[1]), palm: palmOf(flat) };
   };
-  return withDirections(
-    thin(
-      centre(frames.map((f): [Read | null, Read | null] => [hand(f.left, f.body[4]), hand(f.right, f.body[5])])),
-      MOST_STEPS,
-    ),
-  );
+  const raw = clip.frames.flatMap((f, i): Array<[Read | null, Read | null]> => {
+    if (f.t < from || f.t > to) return [];
+    const body = shown.body[i];
+    const step: [Read | null, Read | null] = [hand(shown.left?.[i] ?? null, body[4]), hand(shown.right?.[i] ?? null, body[5])];
+    return step[0] || step[1] ? [step] : [];
+  });
+  return withDirections(thin(centre(raw), MOST_STEPS));
 }
 
 /** One camera picture, as the Learn screen sees it. */
@@ -152,17 +163,28 @@ function handCost(a: Hand | null, b: Hand | null): Cost | null {
   return { shape: shapeApart(a.shape, b.shape), path: pathApart(a, b) };
 }
 
-/** Two moments, compared the way round that fits best (a single hand may be either). */
+/** Hands nearer than this, in palm lengths, may be the wrong way round: they cross and touch. */
+const CROSSING = 1.5;
+const both = (s: Step): s is [Hand, Hand] => s[0] !== null && s[1] !== null;
+const near = ([l, r]: [Hand, Hand]) => Math.hypot(l.at.x - r.at.x, l.at.y - r.at.y) < CROSSING;
+
+/**
+ * Two moments, compared the way round that fits best. A single hand may be either, because the
+ * camera cannot tell which one it is. Two hands apart are compared left to left and right to right:
+ * swapping them at will let a two-handed sign pass with the hands doing each other's part.
+ */
 function stepCost(a: Step, b: Step): Cost {
-  const ways = [
+  const fixed = both(a) && both(b) && !near(a) && !near(b);
+  const pairs = [
     [handCost(a[0], b[0]), handCost(a[1], b[1])],
-    [handCost(a[0], b[1]), handCost(a[1], b[0])],
-  ].map((pair) => {
+    ...(fixed ? [] : [[handCost(a[0], b[1]), handCost(a[1], b[0])]]),
+  ];
+  const ways = pairs.map((pair) => {
     const used = pair.filter((c): c is Cost => c !== null);
     const n = used.length || 1;
     return { shape: used.reduce((s, c) => s + c.shape, 0) / n, path: used.reduce((s, c) => s + c.path, 0) / n };
   });
-  return total(ways[0]) <= total(ways[1]) ? ways[0] : ways[1];
+  return ways.length === 1 || total(ways[0]) <= total(ways[1]) ? ways[0] : ways[1];
 }
 
 /** One number to line the two up by. Both parts count alike. */
