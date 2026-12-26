@@ -126,19 +126,19 @@ describe("SignBridge server", () => {
     assert.deepEqual([busy.status, busy.body.code, calls.length], [503, "busy", 3]);
   });
 
-  it("asks the backup model when the main one is overloaded", async () => {
+  it("asks the first backup when the main model is overloaded", async () => {
     fakeGemma(async () =>
-      calls.at(-1)!.url.includes("gemma-4-31b-it") ? answer("Hello World") : new Response("{}", { status: 503 }),
+      calls.at(-1)!.url.includes("gemini-flash-lite-latest") ? answer("Hello World") : new Response("{}", { status: 503 }),
     );
     const res = await post({ task: "clean", text: "HELLOWORLD" });
     assert.deepEqual([res.status, res.body.text], [200, "Hello World"]);
     assert.deepEqual(
       calls.map((c) => c.url.match(/models\/(.+):/)![1]),
-      ["gemma-4-26b-a4b-it", "gemma-4-31b-it"],
+      ["gemma-4-26b-a4b-it", "gemini-flash-lite-latest"],
     );
   });
 
-  it("asks Gemini Flash-Lite when both Gemma 4 models are overloaded", async () => {
+  it("goes straight to Flash-Lite after Gemma, with no second Gemma try", async () => {
     fakeGemma(async () =>
       calls.at(-1)!.url.includes("gemini-flash-lite") ? answer("Hello World") : new Response("{}", { status: 503 }),
     );
@@ -146,8 +146,30 @@ describe("SignBridge server", () => {
     assert.deepEqual([res.status, res.body.text], [200, "Hello World"]);
     assert.deepEqual(
       calls.map((c) => c.url.match(/models\/(.+):/)![1]),
-      ["gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-flash-lite-latest"],
+      ["gemma-4-26b-a4b-it", "gemini-flash-lite-latest"],
     );
+  });
+
+  it("gives Gemma only a few seconds before Flash-Lite takes over", async () => {
+    process.env.GEMMA_FIRST_TIMEOUT_MS = "50";
+    fakeGemma(async () =>
+      calls.at(-1)!.url.includes("gemma-4-26b")
+        ? new Promise<Response>((resolve) => setTimeout(() => resolve(answer("too late")), 400))
+        : answer("Hello World"),
+    );
+    globalThis.fetch = ((orig) => (async (url: string | URL, init?: RequestInit) => {
+      const response = orig(url, init);
+      // The real fetch rejects when its signal fires; do the same here.
+      return new Promise<Response>((resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("timed out", "TimeoutError")));
+        response.then(resolve, reject);
+      });
+    }) as typeof fetch)(globalThis.fetch);
+    const started = Date.now();
+    const res = await post({ task: "clean", text: "HELLOWORLD" });
+    delete process.env.GEMMA_FIRST_TIMEOUT_MS;
+    assert.deepEqual([res.status, res.body.text], [200, "Hello World"]);
+    assert.ok(Date.now() - started < 350, "Flash-Lite answered before Gemma's slow reply would have");
   });
 
   it("goes back to the main model when the backups are switched off or missing", async () => {

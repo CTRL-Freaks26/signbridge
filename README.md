@@ -84,8 +84,8 @@ pnpm test
 - `GET /health` answers `{ "status": "ok" }`.
 - Settings: `GEMMA_API_KEY` (required, server only, never with a `VITE_` prefix), `GEMMA_MODEL`
   (optional, default `gemma-4-26b-a4b-it`; `gemma-4-31b-it` is also available), `GEMMA_FALLBACK_MODEL`
-  (optional, comma-separated backups tried in order when the main model is overloaded; default
-  `gemma-4-31b-it,gemini-flash-lite-latest,gemini-2.5-flash-lite`; `off` turns them off; the server logs the Gemma and
+  (optional, comma-separated backups tried in order when the main model is overloaded or slow; default
+  `gemini-flash-lite-latest,gemini-2.5-flash-lite`; the main model gets 5 seconds first, `GEMMA_FIRST_TIMEOUT_MS`; `off` turns them off; the server logs the Gemma and
   Flash-Lite models the key can use when it starts and skips names the key does not have), `ALLOWED_ORIGINS`
   and `PORT` (optional). For the natural voice: `KOKORO_URL` (Kokoro's internal address; default
   `http://signbridge-kokorotts-28ovc1-kokoro-tts-1:8880`, the Kokoro app in our Dokploy project; `off` turns it off), and optional `KOKORO_VOICE` (default `af_heart`) and

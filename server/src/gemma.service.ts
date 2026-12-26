@@ -38,17 +38,22 @@ that fits better. Never use a letter that is not typed or listed.`;
 
 const DEFAULT_MODEL = "gemma-4-26b-a4b-it";
 /**
- * Tried in order when the main model is overloaded (on Dec 26 Google answered 503 for both Gemma 4
- * models for hours). Gemini Flash-Lite runs on other capacity. GEMMA_FALLBACK_MODEL overrides with a
+ * Tried in order when the main model is overloaded or slow (on Dec 26 Google answered 503 for both
+ * Gemma 4 models for hours). Gemini Flash-Lite runs on other capacity, so it comes straight after. GEMMA_FALLBACK_MODEL overrides with a
  * comma-separated list; "off" turns backups off. Names the key cannot use are skipped once the
  * server has read the model list at start. (gemma-3-27b-it answered 404 for our key.)
  */
-const DEFAULT_FALLBACK_MODELS = "gemma-4-31b-it,gemini-flash-lite-latest,gemini-2.5-flash-lite";
+const DEFAULT_FALLBACK_MODELS = "gemini-flash-lite-latest,gemini-2.5-flash-lite";
 /** The longest coaching line passed on; a longer answer is cut at a sentence end. */
 const MAX_COACH_CHARS = 240;
 const GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 /** One try at Gemma waits at most this long. */
 export const TIMEOUT_MS = 9_000;
+/**
+ * The main model (Gemma) gets this long before the backup is asked, so a busy Gemma costs a few
+ * seconds, not the whole wait. GEMMA_FIRST_TIMEOUT_MS overrides.
+ */
+const FIRST_TIMEOUT_MS = 5_000;
 /** All tries together stop here, a little before the browser gives up (23 s), so it still gets a clean answer. */
 export const BUDGET_MS = 20_000;
 /** Google answers these when Gemma is overloaded or briefly broken: worth another try. */
@@ -161,15 +166,20 @@ export class GemmaService implements OnApplicationBootstrap {
 
     let last = new TryFailed(true, "Gemma request failed.");
     for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+      const using = plan[attempt - 1];
       if (attempt > 1) {
-        const wait = Number.isFinite(delayOverride) && delayOverride >= 0 ? delayOverride : DELAYS_MS[attempt - 2];
+        // Moving on to another model needs no pause; asking the same one again does.
+        const sameModel = using === plan[attempt - 2];
+        const wait = !sameModel ? 0 : Number.isFinite(delayOverride) && delayOverride >= 0 ? delayOverride : DELAYS_MS[attempt - 2];
         // Not enough time left for a wait and a useful try: stop now.
         if (Date.now() + wait + 1_000 > deadline) break;
         await sleep(wait);
       }
-      const using = plan[attempt - 1];
+      const firstLimit = Number(process.env.GEMMA_FIRST_TIMEOUT_MS) || FIRST_TIMEOUT_MS;
+      // Only the main model's first try is cut short, and only when a backup is there to take over.
+      const limit = attempt === 1 && plan.some((m) => m !== model) ? firstLimit : TIMEOUT_MS;
       try {
-        const answer = await this.once(using, apiKey, body, Math.min(TIMEOUT_MS, deadline - Date.now()));
+        const answer = await this.once(using, apiKey, body, Math.min(limit, deadline - Date.now()));
         return task === "coach" ? shortLine(answer) : answer;
       } catch (err) {
         if (!(err instanceof TryFailed)) throw err;
