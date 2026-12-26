@@ -19,6 +19,9 @@ const NOT_YET = ["Not yet.", "Keep going.", "Good try."];
 let turn = 0;
 const pick = (list: string[]) => list[turn++ % list.length];
 
+/** A short word of praise, different each time. */
+export const praise = () => pick(PRAISE);
+
 /** The one change for a whole word, in plain words; empty when nothing stands out. */
 export function wordTip(result: WordResult): string {
   if (result.weaker === "place") {
@@ -54,11 +57,17 @@ export function wordFeedback(result: WordResult, inTest: boolean): { shown: stri
 
 // ---- Saying it ----
 
-const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
-/** The natural voice gets this long; a phrase it has not made yet takes longer, so the device speaks. */
-const NATURAL_WAIT_MS = 2500;
+/** Looked up when needed: some in-app browsers have no speech at all. */
+const device = () => (typeof window !== "undefined" ? window.speechSynthesis : undefined);
+/** After the natural voice fails, this device speaks for this long before the natural voice is tried again. */
+const NATURAL_RETRY_MS = 60_000;
 let player: HTMLAudioElement | null = null;
+/** The natural voice request or clip under way, if any. */
 let talking: AbortController | null = null;
+/** The newest tip that came while the natural voice was busy; older ones are dropped. */
+let waiting: string | null = null;
+/** Until when the natural voice counts as down (Kokoro stopped or unreachable). */
+let naturalDownUntil = 0;
 
 function savedVoiceKind(): "natural" | "device" {
   try {
@@ -80,6 +89,7 @@ export function primeSpeech() {
   if (primed) return;
   primed = true;
   try {
+    const synth = device();
     if (synth) {
       const nothing = new SpeechSynthesisUtterance(" ");
       nothing.volume = 0;
@@ -93,39 +103,73 @@ export function primeSpeech() {
   }
 }
 
-/** Stops whatever the tutor is saying. */
+/** Stops whatever the tutor is saying, and forgets any tip waiting its turn. */
 export function hush() {
   talking?.abort();
   talking = null;
+  waiting = null;
   player?.pause();
-  synth?.cancel();
+  device()?.cancel();
 }
 
-/**
- * Says `text`. With the natural voice chosen (under Speak's voice settings), it is used when the
- * server has the phrase ready in time; otherwise this device's voice speaks at once. The server
- * keeps making the phrase anyway, so the next time it is ready.
- */
-export async function say(text: string) {
-  hush();
-  const controller = new AbortController();
-  talking = controller;
-  if (savedVoiceKind() === "natural") {
-    const timer = setTimeout(() => controller.abort(), NATURAL_WAIT_MS);
-    const result = await naturalSpeech(text, { signal: controller.signal }).catch(() => null);
-    clearTimeout(timer);
-    if (talking !== controller) return; // something newer is being said
-    if (result && "audio" in result) {
-      player ??= new Audio();
-      player.src = result.audio;
-      const played = await player.play().then(() => true, () => false);
-      if (played) return;
-    }
-  }
-  if (talking !== controller || !synth) return;
+function sayOnDevice(text: string) {
+  const synth = device();
+  if (!synth) return;
+  synth.cancel();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = "en-US";
   synth.speak(utterance);
+}
+
+/**
+ * Says `text` in one voice only. With the natural voice chosen (under Speak's voice settings) and
+ * working, the tutor always waits for it, however long a new phrase takes, so the voice never
+ * switches between tips. A tip that comes while one is being made or played waits its turn; only
+ * the newest waits. If the natural voice cannot be reached (Kokoro is off), this device speaks
+ * instead, and keeps speaking for a minute before the natural voice is tried again.
+ */
+export function say(text: string) {
+  if (savedVoiceKind() === "device" || Date.now() < naturalDownUntil) {
+    talking?.abort();
+    talking = null;
+    waiting = null;
+    return sayOnDevice(text);
+  }
+  if (talking) {
+    waiting = text;
+    return;
+  }
+  void sayNaturally(text);
+}
+
+async function sayNaturally(text: string) {
+  const controller = new AbortController();
+  talking = controller;
+  const result = await naturalSpeech(text, { signal: controller.signal }).catch(() => null);
+  if (controller.signal.aborted) return; // stopped meanwhile
+  if (!result || !("audio" in result)) {
+    // The natural voice is down: speak this tip, and the next ones, on the device for a while.
+    talking = null;
+    naturalDownUntil = Date.now() + NATURAL_RETRY_MS;
+    const next = waiting ?? text;
+    waiting = null;
+    return sayOnDevice(next);
+  }
+  player ??= new Audio();
+  const done = new Promise<void>((resolve) => {
+    player!.onended = () => resolve();
+    player!.onerror = () => resolve();
+    controller.signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+  player.src = result.audio;
+  const played = await player.play().then(() => true, () => false);
+  if (played) await done;
+  if (controller.signal.aborted) return;
+  talking = null;
+  if (!played) sayOnDevice(text); // the phone refused to play audio; the device voice still works
+  const next = waiting;
+  waiting = null;
+  if (next) say(next);
 }
 
 // ---- On or off ----

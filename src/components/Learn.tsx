@@ -18,7 +18,7 @@ import { isDrawn, MoveFollower } from "../lib/moveCheck";
 import { spanOf } from "../lib/avatar/sentence";
 import { compareSteps, stepsFromCamera, stepsFromClip, WordRecorder, type WordResult } from "../lib/wordCheck";
 import { ShoulderReader, type Shoulders } from "../lib/shoulderReader";
-import { hush, primeSpeech, saveTutorOn, say, tutorOn, wordFeedback } from "../lib/tutor";
+import { hush, praise, primeSpeech, saveTutorOn, say, tutorOn, wordFeedback } from "../lib/tutor";
 import { onHardLettersChange, readHardLetters, toggleHardLetter } from "../lib/hardLetters";
 import { onSignsChange } from "../lib/avatar/signLibrary";
 import type { Landmark } from "../types";
@@ -270,7 +270,7 @@ export default function Learn() {
     const pass = () => {
       ringRef.current?.style.setProperty("--hold", "1");
       // Words say their own praise with the score; letters and drawn letters say it here.
-      if (!wordChecked) speakTip("That's it!");
+      if (!wordChecked) speakTip(praise());
       setPassed(true);
       navigator.vibrate?.(40);
       if (!test || !revealed) markLearned(lesson);
