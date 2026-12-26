@@ -18,6 +18,7 @@ import { isDrawn, MoveFollower } from "../lib/moveCheck";
 import { spanOf } from "../lib/avatar/sentence";
 import { compareSteps, stepsFromCamera, stepsFromClip, WordRecorder, type WordResult } from "../lib/wordCheck";
 import { ShoulderReader, type Shoulders } from "../lib/shoulderReader";
+import { hush, saveTutorOn, say, tutorOn, wordFeedback } from "../lib/tutor";
 import { onHardLettersChange, readHardLetters, toggleHardLetter } from "../lib/hardLetters";
 import { onSignsChange } from "../lib/avatar/signLibrary";
 import type { Landmark } from "../types";
@@ -37,6 +38,8 @@ const TEST_LENGTH = 10;
 const WORD_PAUSE_S = 2.5;
 /** How often the shoulders are looked for while a word is checked, in milliseconds. */
 const SHOULDERS_EVERY_MS = 200;
+/** The tutor says a new letter tip at most this often, in milliseconds, so it does not chatter. */
+const LETTER_TIP_EVERY_MS = 4000;
 
 const COURSE_KEY = "signbridge.course";
 function savedCourse(): string | null {
@@ -64,6 +67,17 @@ export default function Learn() {
   /** The camera saw the sign being held right. */
   const [passed, setPassed] = useState(false);
   const [hint, setHint] = useState("");
+  // ---- The tutor says the tip out loud ----
+  const [tutor, setTutor] = useState(tutorOn);
+  const spoken = useRef({ text: "", at: 0 });
+  /** Letters: say a tip once it has stayed a moment, and not more often than every few seconds. */
+  const sayLetterTip = (text: string) => {
+    if (!tutor || !text || text === spoken.current.text) return;
+    const now = performance.now();
+    if (now - spoken.current.at < LETTER_TIP_EVERY_MS) return;
+    spoken.current = { text, at: now };
+    say(text);
+  };
   /** The last score for a whole word. */
   const [wordScore, setWordScore] = useState<WordResult | null>(null);
   const [slow, setSlow] = useState(false);
@@ -109,6 +123,9 @@ export default function Learn() {
     setPassed(false);
     setRevealed(false);
     setHint("");
+    // A tip about the last sign means nothing for the next one.
+    hush();
+    spoken.current = { text: "", at: 0 };
     setWordScore(null);
     held.current = 0;
     follower.current = null;
@@ -244,6 +261,8 @@ export default function Learn() {
     const aspect = video.videoWidth / video.videoHeight;
     const pass = () => {
       ringRef.current?.style.setProperty("--hold", "1");
+      // Words say their own praise with the score; letters and drawn letters say it here.
+      if (tutor && !wordChecked) say("That's it!");
       setPassed(true);
       navigator.vibrate?.(40);
       if (!test || !revealed) markLearned(lesson);
@@ -274,23 +293,13 @@ export default function Learn() {
       }
       setWordScore(result);
       ringRef.current?.style.setProperty("--hold", String(result.score / 100));
+      const inTest = !!test && !revealed;
+      const feedback = wordFeedback(result, inTest);
+      if (tutor) say(feedback.spoken);
       if (result.ok) return pass();
-      // In a test, saying what was off would give the answer away.
-      const advice =
-        result.weaker === "place"
-          ? result.placeOff
-            ? `Sign it ${result.placeOff === "higher" ? "lower" : "higher"}, where she does`
-            : "Sign it where she does on her body"
-          : result.weaker === "shape"
-            ? "Match her hand shape more closely"
-            : "Follow her movement more closely";
       // Without the shoulders in view, where on the body is not checked: say how to fix that.
       const tip = result.placeChecked || !shouldersReady.current ? "" : " Step back so your shoulders show, and it checks where you sign too.";
-      setHint(
-        test && !revealed
-          ? `${result.score}% match. Not it yet. Try again.${tip}`
-          : `${result.score}% match. ${advice}, then try again.${tip}`,
-      );
+      setHint(`${feedback.shown}${tip}`);
       return;
     }
     if (drawn) {
@@ -314,6 +323,8 @@ export default function Learn() {
     if (now - hintAt.current < HINT_MS) return;
     hintAt.current = now;
     const like = check?.looksLike ? `That looks like ${check.looksLike}. ` : "";
+    // Only real tips are said, and none in a test, where they would give the answer away.
+    if (check && !check.ok && check.hint && !(test && !revealed)) sayLetterTip(`${check.hint}.`);
     setHint(
       !check
         ? "Hold your hand up where the camera sees it."
@@ -352,7 +363,13 @@ export default function Learn() {
     shouldersReady.current = false;
     shoulders.current = { at: -Infinity, seen: null };
   }, [running]);
-  useEffect(() => () => shoulderReader.current?.close(), []);
+  useEffect(
+    () => () => {
+      shoulderReader.current?.close();
+      hush();
+    },
+    [],
+  );
   useEffect(() => {
     if (running) return;
     canvasRef.current?.getContext("2d")?.clearRect(0, 0, 1e4, 1e4);
@@ -551,6 +568,19 @@ export default function Learn() {
                   <button type="button" className="btn is-quiet" onClick={startTest}>Test me</button>
                 )
               )}
+              <button
+                type="button"
+                className="btn is-quiet"
+                aria-pressed={tutor}
+                onClick={() => {
+                  const on = !tutor;
+                  setTutor(on);
+                  saveTutorOn(on);
+                  if (!on) hush();
+                }}
+              >
+                {tutor ? "Spoken tips on" : "Spoken tips off"}
+              </button>
               {!test && lesson.kind === "letter" && (
                 <button
                   type="button"

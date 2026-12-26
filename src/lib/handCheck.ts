@@ -143,6 +143,14 @@ function towards([x, y, z]: number[]): string {
   return z > 0 ? "towards the camera" : "towards yourself";
 }
 
+/**
+ * The one change that would help most, from how far each number is off (`missed`, in squared
+ * usual differences). Used for letters here, and by the Learn tutor for whole words.
+ */
+export function shapeHint(shape: number[], usual: number[], missed: number[]): string {
+  return hintFor(shape, usual, missed);
+}
+
 function hintFor(shape: number[], usual: number[], missed: number[]): string {
   const part = (from: number, to: number) => average(missed.slice(from, to));
   // A hand turned the wrong way is misread, so its direction comes before its fingers.

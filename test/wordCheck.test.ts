@@ -163,3 +163,43 @@ test("a little off where she signs still passes", () => {
   const result = withBody(atChin, atChin, { withShoulders: true, move: [0.03, -0.06] });
   assert.ok(result.ok, `score ${result.score}`);
 });
+
+// ---- The tutor's tips ----
+import { wordFeedback, wordTip } from "../src/lib/tutor";
+
+const path = sweep([-0.1, -0.1, 0.2], [-0.25, 0.1, 0.2]);
+
+test("tutor: fingers more bent than hers are told to open", () => {
+  const result = score(clip(null, { curl: 0, wrist: path }), clip(null, { curl: 0.7, wrist: path }));
+  assert.equal(result.weaker, "shape");
+  assert.match(wordTip(result), /^(Straighten|Open) /);
+});
+
+test("tutor: fingers more open than hers are told to bend", () => {
+  const result = score(clip(null, { curl: 1, wrist: path }), clip(null, { curl: 0.2, wrist: path }));
+  assert.equal(result.weaker, "shape");
+  assert.match(wordTip(result), /^Bend .* more$/);
+});
+
+test("tutor: a movement much smaller than hers is told to be bigger", () => {
+  const small = sweep([-0.1, -0.1, 0.2], [-0.13, -0.06, 0.2]);
+  const result = score(clip(null, { curl: 0, wrist: path }), clip(null, { curl: 0, wrist: small }));
+  assert.equal(result.weaker, "path");
+  assert.equal(wordTip(result), "Make the movement bigger, like hers");
+});
+
+test("tutor: signing lower than her is told to sign higher", () => {
+  const result = withBody(atChin, atChin, { withShoulders: true, move: [0, -0.35] });
+  assert.equal(wordTip(result), "Sign it higher, where she does");
+});
+
+test("tutor: says no score out loud, so its phrases repeat, and gives no tip in a test", () => {
+  const miss = withBody(atChin, atChin, { withShoulders: true, move: [0, -0.35] });
+  const practice = wordFeedback(miss, false);
+  assert.match(practice.shown, /^\d+% match\. Sign it higher/);
+  assert.doesNotMatch(practice.spoken, /\d/);
+  const test = wordFeedback(miss, true);
+  assert.doesNotMatch(test.shown + test.spoken, /higher/);
+  const pass = wordFeedback(withBody(atChin, atChin, { withShoulders: true }), false);
+  assert.doesNotMatch(pass.spoken, /\d/);
+});

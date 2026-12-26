@@ -20,6 +20,7 @@ import { spanOf } from "./avatar/sentence";
 import type { SignClip } from "./avatar/signClip";
 import { shownHands } from "./avatar/shownHands";
 import { readShape } from "./handCheck";
+import { ASL_READINGS } from "./handReadings";
 
 type Point = { x: number; y: number };
 /** One moment of a sign. Slot 0 is the signer's left hand, slot 1 the right; null when unseen. */
@@ -254,7 +255,15 @@ const mirrored = (steps: Step[]): Step[] =>
   });
 
 /** What lining two movements up comes to: averages per step, and how many steps had shoulders. */
-type Warped = { shape: number; path: number; place: number | null; lift: number | null; placedShare: number };
+type Warped = {
+  shape: number;
+  path: number;
+  place: number | null;
+  lift: number | null;
+  placedShare: number;
+  /** Which step of each was lined up with which, from the start. */
+  pairs: Array<[number, number]>;
+};
 
 /**
  * Dynamic time warping: the cheapest way to line the two up, as an average per step. Shape and
@@ -272,6 +281,8 @@ function warp(a: Step[], b: Step[]): Warped {
   prev[SUM].fill(Infinity);
   prev[SUM][0] = 0;
   const mean = (t: number, n: number) => t / (n || 1);
+  // How each cell was reached: 0 diagonal, 1 from above, 2 from the left. Kept to find the pairs.
+  const came = new Uint8Array((a.length + 1) * (m + 1));
   for (let i = 1; i <= a.length; i++) {
     next[SUM][0] = Infinity;
     for (let j = 1; j <= m; j++) {
@@ -279,16 +290,20 @@ function warp(a: Step[], b: Step[]): Warped {
       // The three ways in: diagonal, from above, from the left. The lowest average wins.
       let src = prev;
       let col = j - 1;
+      let way = 0;
       let best = mean(prev[SUM][j - 1], prev[STEPS][j - 1]);
       const above = mean(prev[SUM][j], prev[STEPS][j]);
       if (above < best) {
         best = above;
         col = j;
+        way = 1;
       }
       if (mean(next[SUM][j - 1], next[STEPS][j - 1]) < best) {
         src = next;
         col = j - 1;
+        way = 2;
       }
+      came[i * (m + 1) + j] = way;
       next[SUM][j] = src[SUM][col] + total(here);
       next[SHAPE][j] = src[SHAPE][col] + here.shape;
       next[PATH][j] = src[PATH][col] + here.path;
@@ -303,7 +318,16 @@ function warp(a: Step[], b: Step[]): Warped {
   }
   const steps = prev[STEPS][m];
   const placed = prev[PLACED][m];
+  const pairs: Array<[number, number]> = [];
+  for (let i = a.length, j = m; i > 0 && j > 0; ) {
+    pairs.push([i - 1, j - 1]);
+    const way = came[i * (m + 1) + j];
+    if (way !== 1) j--;
+    if (way !== 2) i--;
+  }
+  pairs.reverse();
   return {
+    pairs,
     shape: prev[SHAPE][m] / steps,
     path: prev[PATH][m] / steps,
     place: placed ? prev[PLACE][m] / placed : null,
@@ -322,13 +346,91 @@ export type WordResult = {
   placeChecked: boolean;
   /** When the place was off: whether the attempt was higher or lower than the recording. */
   placeOff: "higher" | "lower" | null;
+  /** More about the try, for the tutor's tip. */
+  detail: WordDetail;
 };
+
+/**
+ * What lining the try up with the recording shows, beyond the score.
+ * `shape`: the learner's and the signer's hand, averaged over the lined-up moments, and how far
+ * each number is off (squared, in the usual differences between people, as for letters).
+ * `size`: how big the learner's movement was, as a share of the signer's; null for a sign that
+ * hardly moves.
+ */
+export type WordDetail = {
+  shape: { attempt: number[]; reference: number[]; missed: number[] } | null;
+  size: number | null;
+};
+
+/** The usual difference between people for each readShape number, over all the letters. */
+const SPREAD: number[] = (() => {
+  const all = Object.values(ASL_READINGS);
+  return all[0].spread.map((_, i) => all.reduce((s, r) => s + r.spread[i], 0) / all.length);
+})();
+/** One badly read number must not decide everything, as for letters. */
+const MOST_MISS = 9;
+/** A movement smaller than this, in palm lengths, counts as a sign that stays put. */
+const STAYS_PUT = 0.4;
+
+/** The hand of the step most like `hand`, or null. */
+function closest(hand: Hand, step: Step): Hand | null {
+  const options = step.filter((h): h is Hand => h !== null);
+  if (options.length === 0) return null;
+  return options.reduce((x, y) => (shapeApart(y.shape, hand.shape) < shapeApart(x.shape, hand.shape) ? y : x));
+}
+
+/**
+ * How far a hand travels: the diagonal of the box around its wrist, in palm lengths. The tenth
+ * of the moments at each edge is left out, because raising the hands into view is not the sign.
+ */
+function extent(steps: Step[], slot: 0 | 1): number {
+  const at = steps.map((s) => s[slot]?.at).filter((p): p is Point => !!p);
+  if (at.length < 2) return 0;
+  const range = (values: number[]) => {
+    const sorted = [...values].sort((a, b) => a - b);
+    const cut = Math.floor(sorted.length * 0.1);
+    return sorted[sorted.length - 1 - cut] - sorted[cut];
+  };
+  return Math.hypot(range(at.map((p) => p.x)), range(at.map((p) => p.y)));
+}
+const busiest = (steps: Step[]): 0 | 1 =>
+  steps.filter((s) => s[0]).length >= steps.filter((s) => s[1]).length ? 0 : 1;
+
+function describe(reference: Step[], attempt: Step[], pairs: Array<[number, number]>): WordDetail {
+  const n = SPREAD.length;
+  const sumA = new Array<number>(n).fill(0);
+  const sumR = new Array<number>(n).fill(0);
+  const sumMiss = new Array<number>(n).fill(0);
+  let count = 0;
+  for (const [i, j] of pairs) {
+    for (const r of reference[i]) {
+      if (!r) continue;
+      const a = closest(r, attempt[j]);
+      if (!a) continue;
+      for (let k = 0; k < n; k++) {
+        sumA[k] += a.shape[k];
+        sumR[k] += r.shape[k];
+        sumMiss[k] += Math.min(((a.shape[k] - r.shape[k]) / SPREAD[k]) ** 2, MOST_MISS);
+      }
+      count++;
+    }
+  }
+  const avg = (sum: number[]) => sum.map((v) => v / count);
+  const theirs = extent(reference, busiest(reference));
+  const yours = extent(attempt, busiest(attempt));
+  return {
+    shape: count ? { attempt: avg(sumA), reference: avg(sumR), missed: avg(sumMiss) } : null,
+    size: theirs < STAYS_PUT ? null : yours / theirs,
+  };
+}
 
 /** Compares the learner's steps with the recording. Null when there is too little to compare. */
 export function compareSteps(reference: Step[], attempt: Step[]): WordResult | null {
   if (reference.length < 2 || attempt.filter((s) => s[0] || s[1]).length < FEWEST_STEPS) return null;
-  const options = [warp(reference, attempt), warp(reference, mirrored(attempt))];
-  const best = options.reduce((x, y) => (total(y) < total(x) ? y : x));
+  const attempts = [attempt, mirrored(attempt)];
+  const options = attempts.map((a) => warp(reference, a));
+  const pick = total(options[1]) < total(options[0]) ? 1 : 0;
+  const best = options[pick];
   // Both parts must be right: the same hand shape with another movement is another sign.
   // Shape: the same hand by another person is usually about 0.4, another shape about 1.
   // Path: a copy is near 0, another movement 0.5 and up.
@@ -344,7 +446,8 @@ export function compareSteps(reference: Step[], attempt: Step[]): WordResult | n
   const weaker = place === weakest && place < 1 ? "place" : shape <= path ? "shape" : "path";
   const lift = best.lift ?? 0;
   const placeOff = weaker === "place" && Math.abs(lift) >= BODY_FINE ? (lift > 0 ? "higher" : "lower") : null;
-  return { score, ok: score >= PASS_SCORE, weaker, placeChecked, placeOff };
+  const detail = describe(reference, attempts[pick], best.pairs);
+  return { score, ok: score >= PASS_SCORE, weaker, placeChecked, placeOff, detail };
 }
 
 /** How long to wait with no hand in view before the movement counts as finished. */
