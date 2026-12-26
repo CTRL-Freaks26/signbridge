@@ -40,6 +40,7 @@ describe("SignBridge server", () => {
     process.env.GEMMA_API_KEY = "test-key-not-real";
     process.env.GEMMA_RETRY_DELAY_MS = "1";
     delete process.env.GEMMA_MODEL;
+    delete process.env.GEMMA_FALLBACK_MODEL;
     fakeGemma(async () => answer("Hello World"));
   });
 
@@ -123,6 +124,46 @@ describe("SignBridge server", () => {
     fakeGemma(async () => new Response("{}", { status: 503 }));
     const busy = await post({ task: "clean", text: "HELLOWORLD" });
     assert.deepEqual([busy.status, busy.body.code, calls.length], [503, "busy", 3]);
+  });
+
+  it("asks the backup model when the main one is overloaded", async () => {
+    fakeGemma(async () =>
+      calls.at(-1)!.url.includes("gemma-3-27b-it") ? answer("Hello World") : new Response("{}", { status: 503 }),
+    );
+    const res = await post({ task: "clean", text: "HELLOWORLD" });
+    assert.deepEqual([res.status, res.body.text], [200, "Hello World"]);
+    assert.deepEqual(
+      calls.map((c) => c.url.match(/models\/(.+):/)![1]),
+      ["gemma-4-26b-a4b-it", "gemma-3-27b-it"],
+    );
+  });
+
+  it("goes back to the main model when the backup is missing", async () => {
+    let tries = 0;
+    fakeGemma(async () => {
+      tries++;
+      if (calls.at(-1)!.url.includes("gemma-3-27b-it")) return new Response("{}", { status: 404 });
+      return tries < 3 ? new Response("{}", { status: 503 }) : answer("Hello World");
+    });
+    const res = await post({ task: "clean", text: "HELLOWORLD" });
+    assert.deepEqual([res.status, res.body.text, tries], [200, "Hello World", 3]);
+  });
+
+  it("coaches in one short spoken line, with more freedom in the wording", async () => {
+    let temperature = 0;
+    const plain = globalThis.fetch;
+    fakeGemma(async () => answer('**So close!** "Bend your index finger" a little more,\nthen try again.'));
+    const spy = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+      temperature = JSON.parse(String(init?.body)).generationConfig.temperature;
+      return spy(url, init);
+    }) as typeof fetch;
+    const res = await post({ task: "coach", text: "Sign: hello. Result: not right yet, close. The one fix: bend your index finger more." });
+    globalThis.fetch = plain;
+    assert.equal(res.status, 200);
+    assert.equal(res.body.text, "So close! Bend your index finger a little more, then try again.");
+    assert.equal(temperature, 0.9);
+    assert.match(calls[0].prompt, /sign-language tutor[\s\S]*What the app measured:\nSign: hello\./);
   });
 
   it("does not try again when Google refuses the request itself", async () => {

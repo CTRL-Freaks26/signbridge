@@ -18,8 +18,8 @@ function readInput(body: unknown): { task: GemmaTask; text: string; signs: strin
     throw reject(HttpStatus.BAD_REQUEST, "Body must be a JSON object.");
   }
   const { task, text, signs = [], unsure = [] } = body as Record<string, unknown>;
-  if (task !== "clean" && task !== "simplify" && task !== "sign") {
-    throw reject(HttpStatus.BAD_REQUEST, 'task must be "clean", "simplify" or "sign".');
+  if (task !== "clean" && task !== "simplify" && task !== "sign" && task !== "coach") {
+    throw reject(HttpStatus.BAD_REQUEST, 'task must be "clean", "simplify", "sign" or "coach".');
   }
   if (typeof text !== "string" || !text.trim()) {
     throw reject(HttpStatus.BAD_REQUEST, "text must be a non-empty string.");
@@ -71,7 +71,7 @@ function readInput(body: unknown): { task: GemmaTask; text: string; signs: strin
 export class GemmaController {
   constructor(private readonly gemma: GemmaService) {}
 
-  /** POST /api/gemma with { task: "clean" | "simplify" | "sign", text, signs?, unsure? } answers { text }. */
+  /** POST /api/gemma with { task: "clean" | "simplify" | "sign" | "coach", text, signs?, unsure? } answers { text }. */
   @Post("gemma")
   @HttpCode(HttpStatus.OK)
   async generate(@Headers("content-type") contentType: string | undefined, @Body() body: unknown) {

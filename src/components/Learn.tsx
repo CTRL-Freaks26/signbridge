@@ -18,7 +18,8 @@ import { isDrawn, MoveFollower } from "../lib/moveCheck";
 import { spanOf } from "../lib/avatar/sentence";
 import { compareSteps, stepsFromCamera, stepsFromClip, WordRecorder, type WordResult } from "../lib/wordCheck";
 import { ShoulderReader, type Shoulders } from "../lib/shoulderReader";
-import { hush, praise, primeSpeech, saveTutorOn, say, tutorOn, wordFeedback } from "../lib/tutor";
+import { coachNote, hush, praise, primeSpeech, saveTutorOn, say, tutorOn, wordFeedback } from "../lib/tutor";
+import { coachLine } from "../lib/gemma";
 import { onHardLettersChange, readHardLetters, toggleHardLetter } from "../lib/hardLetters";
 import { onSignsChange } from "../lib/avatar/signLibrary";
 import type { Landmark } from "../types";
@@ -77,6 +78,25 @@ export default function Learn() {
     setTutorSaid(text);
     if (tutor) say(text);
   };
+  /** Tries at the current sign, for the AI tutor. */
+  const tries = useRef(0);
+  /** Only the newest AI line counts; an older one that comes late is dropped. */
+  const coachTurn = useRef(0);
+  /**
+   * After a try: the AI tutor (Gemma) says it in fresh words. Its own line shows at once, and is
+   * spoken if the AI line does not come in time.
+   */
+  const coach = (own: string, note: string) => {
+    const turn = ++coachTurn.current;
+    setTutorSaid(own);
+    if (import.meta.env.MODE === "test") return;
+    void coachLine(note).then((line) => {
+      if (turn !== coachTurn.current) return;
+      const said = line ?? own;
+      setTutorSaid(said);
+      if (tutor) say(said);
+    });
+  };
   /** Letters: say a tip once it has stayed a moment, and not more often than every few seconds. */
   const sayLetterTip = (text: string) => {
     if (!text || text === spoken.current.text) return;
@@ -132,6 +152,8 @@ export default function Learn() {
     setHint("");
     // A tip about the last sign means nothing for the next one.
     hush();
+    coachTurn.current++;
+    tries.current = 0;
     setTutorSaid("");
     spoken.current = { text: "", at: 0 };
     setWordScore(null);
@@ -270,7 +292,7 @@ export default function Learn() {
     const pass = () => {
       ringRef.current?.style.setProperty("--hold", "1");
       // Words say their own praise with the score; letters and drawn letters say it here.
-      if (!wordChecked) speakTip(praise());
+      if (!wordChecked) coach(praise(), coachNote({ sign: lesson.name, kind: "letter", tries: tries.current + 1, inTest: !!test && !revealed }));
       setPassed(true);
       navigator.vibrate?.(40);
       if (!test || !revealed) markLearned(lesson);
@@ -303,7 +325,8 @@ export default function Learn() {
       ringRef.current?.style.setProperty("--hold", String(result.score / 100));
       const inTest = !!test && !revealed;
       const feedback = wordFeedback(result, inTest);
-      speakTip(feedback.spoken);
+      tries.current++;
+      coach(feedback.spoken, coachNote({ sign: lesson.name, kind: "word", tries: tries.current, result, inTest }));
       if (result.ok) return pass();
       // Without the shoulders in view, where on the body is not checked: say how to fix that.
       const tip = result.placeChecked || !shouldersReady.current ? "" : " Step back so your shoulders show, and it checks where you sign too.";

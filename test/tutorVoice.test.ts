@@ -63,3 +63,29 @@ test("when the natural voice is down, the device speaks, and keeps speaking for 
   assert.deepEqual(spokenOnDevice, ["Sign it higher, where she does.", "Well done, you've got it."]);
   assert.deepEqual(played, []);
 });
+
+test("the AI tutor gets plain facts, with the one fix, and no sign name in a test", async () => {
+  const { coachNote } = await import("../src/lib/tutor");
+  const result = {
+    score: 62, ok: false, weaker: "place", placeChecked: true, placeOff: "higher", detail: { shape: null, size: 1 },
+  } as unknown as Parameters<typeof coachNote>[0]["result"];
+  assert.equal(
+    coachNote({ sign: "hello", kind: "word", tries: 3, result }),
+    "Sign: hello.\nResult: not right yet, but close. Tries at this sign so far: 3.\nThe one fix: Sign it lower, where she does.",
+  );
+  const test = coachNote({ sign: "hello", kind: "word", tries: 1, result, inTest: true });
+  assert.ok(!test.includes("hello"));
+  assert.match(test, /give no fix/);
+  assert.equal(coachNote({ sign: "N", kind: "letter", tries: 4 }), "Letter: N.\nResult: correct, after 4 tries.");
+});
+
+test("the AI tutor's line is used when it is a plain sentence, and not otherwise", async () => {
+  const { coachLine } = await import("../src/lib/gemma");
+  let reply = { status: 200, body: { text: "So close!  Lower your hand a little and go again." } as unknown };
+  globalThis.fetch = (async () => new Response(JSON.stringify(reply.body), { status: reply.status })) as typeof fetch;
+  assert.equal(await coachLine("Sign: hello."), "So close! Lower your hand a little and go again.");
+  reply = { status: 200, body: { text: "Visit https://example.com now" } };
+  assert.equal(await coachLine("Sign: hello."), null);
+  reply = { status: 503, body: { code: "busy" } };
+  assert.equal(await coachLine("Sign: hello."), null);
+});

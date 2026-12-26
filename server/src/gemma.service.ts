@@ -17,6 +17,13 @@ Prefer words and phrases from the known signs, written exactly as they are liste
 Any other word that is needed stays a plain English word; it will be fingerspelled.
 Do not add anything that is not in the meaning. Do not translate into another spoken language.
 Reply with ONLY the rewritten words on one line, lowercase, separated by spaces, with no punctuation except a final question mark.`,
+  coach: `You are a warm, upbeat sign-language tutor talking out loud to a learner who just tried a sign.
+Below is what the app measured about that try. Reply with one or two short spoken sentences, 30 words at most:
+first react to how it went in fresh, natural words, then, if it was not right yet, give the one fix that is
+described, in plain words. If they have struggled for several tries, encourage them. If they got it after
+struggling, celebrate that. Never invent a fix that is not described. No numbers, percentages, emoji, lists,
+quotes or stage directions. Vary your wording; do not just say "That's it".
+Reply with ONLY what to say.`,
 } as const;
 
 export type GemmaTask = keyof typeof INSTRUCTIONS;
@@ -30,6 +37,13 @@ transcript (counting characters from 1), then the letters the camera considered 
 that fits better. Never use a letter that is not typed or listed.`;
 
 const DEFAULT_MODEL = "gemma-4-26b-a4b-it";
+/**
+ * Tried when the main model is overloaded (Google answers 503 for it at busy times, Dec 26).
+ * GEMMA_FALLBACK_MODEL overrides; "off" turns it off.
+ */
+const DEFAULT_FALLBACK_MODEL = "gemma-3-27b-it";
+/** The longest coaching line passed on; a longer answer is cut at a sentence end. */
+const MAX_COACH_CHARS = 240;
 const GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 /** One try at Gemma waits at most this long. */
 export const TIMEOUT_MS = 9_000;
@@ -75,7 +89,17 @@ export function prompt(task: GemmaTask, text: string, signs: string[], unsure: U
     const lines = unsure.map((u) => `${u.at}: ${u.options.map((o) => `${o.letter} ${o.score}`).join(", ")}`);
     return `${INSTRUCTIONS.clean}\n\n${UNSURE_HELP}\n${lines.join("\n")}\n\nRaw transcript:\n${text}`;
   }
+  if (task === "coach") return `${INSTRUCTIONS.coach}\n\nWhat the app measured:\n${text}`;
   return `${INSTRUCTIONS[task]}\n\nRaw transcript:\n${text}`;
+}
+
+/** One spoken line: no quotes, marks or line breaks, and cut at a sentence end if it runs long. */
+export function shortLine(answer: string): string {
+  const flat = answer.replace(/[*_#`"“”]/g, "").replace(/\s+/g, " ").trim();
+  if (flat.length <= MAX_COACH_CHARS) return flat;
+  const cut = flat.slice(0, MAX_COACH_CHARS);
+  const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("! "), cut.lastIndexOf("? "));
+  return end > 20 ? cut.slice(0, end + 1) : `${cut.slice(0, cut.lastIndexOf(" "))}.`;
 }
 
 @Injectable()
@@ -91,11 +115,15 @@ export class GemmaService {
     const apiKey = process.env.GEMMA_API_KEY?.trim();
     if (!apiKey) throw fail("unavailable", "Gemma is not configured on the server.");
     const model = (process.env.GEMMA_MODEL?.trim() || DEFAULT_MODEL).replace(/^models\//, "");
+    const fallbackSetting = process.env.GEMMA_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL;
+    let fallback = fallbackSetting === "off" ? null : fallbackSetting.replace(/^models\//, "");
+    if (fallback === model) fallback = null;
     const body = JSON.stringify({
       contents: [{ parts: [{ text: prompt(task, text, signs, unsure) }] }],
       // Gemma 4 "thinks" before answering and thinking tokens count against the limit
       // (a short answer needed ~1,700 in testing), so keep plenty of headroom.
-      generationConfig: { temperature: 0.1, maxOutputTokens: 4096 },
+      // Coaching should sound different each time, so it gets more freedom than the text jobs.
+      generationConfig: { temperature: task === "coach" ? 0.9 : 0.1, maxOutputTokens: 4096 },
     });
     const delayOverride = Number(process.env.GEMMA_RETRY_DELAY_MS);
     const deadline = Date.now() + BUDGET_MS;
@@ -108,12 +136,20 @@ export class GemmaService {
         if (Date.now() + wait + 1_000 > deadline) break;
         await sleep(wait);
       }
+      // The second try goes to the backup model, since the main one is often what is overloaded.
+      const using = attempt === 2 && fallback ? fallback : model;
       try {
-        return await this.once(model, apiKey, body, Math.min(TIMEOUT_MS, deadline - Date.now()));
+        const answer = await this.once(using, apiKey, body, Math.min(TIMEOUT_MS, deadline - Date.now()));
+        return task === "coach" ? shortLine(answer) : answer;
       } catch (err) {
         if (!(err instanceof TryFailed)) throw err;
+        this.logger.warn(`Gemma try ${attempt} of ${ATTEMPTS} (${using}): ${err.why}`);
+        if (using === fallback) {
+          // A backup that is missing or refused should not hide the main model's answer.
+          if (!err.retry) fallback = null;
+          continue;
+        }
         last = err;
-        this.logger.warn(`Gemma try ${attempt} of ${ATTEMPTS}: ${err.why}`);
         if (!err.retry) break;
       }
     }

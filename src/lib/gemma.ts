@@ -33,7 +33,7 @@ class GemmaError extends Error {
 }
 
 /** The jobs the server knows. */
-type GemmaTask = "clean" | "simplify" | "sign";
+type GemmaTask = "clean" | "simplify" | "sign" | "coach";
 
 /**
  * Local fallback: normalize spacing and sentence casing without changing the words or
@@ -55,7 +55,12 @@ export function formatLocally(raw: string): string {
 /** A letter the camera was unsure about: its place in the text (from 1) and its guesses. */
 type Unsure = { at: number; options: Array<{ letter: string; score: number }> };
 
-async function askGemma(task: GemmaTask, text: string, extra: Record<string, unknown>): Promise<string> {
+async function askGemma(
+  task: GemmaTask,
+  text: string,
+  extra: Record<string, unknown>,
+  waitMs = TIMEOUT_MS,
+): Promise<string> {
   let response: Response;
   try {
     response = await fetch(ROUTE, {
@@ -63,7 +68,7 @@ async function askGemma(task: GemmaTask, text: string, extra: Record<string, unk
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task, text, ...extra }),
       // Rejects if there is no answer in time, so a hung request cannot leave a button spinning.
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(waitMs),
     });
   } catch (err) {
     // Timed out, offline, or the server could not be reached.
@@ -169,4 +174,24 @@ export function toSignOrder(text: string, signs: string[]): Promise<string> {
     .filter((s) => s.length > 0 && s.length <= MAX_SIGN_CHARS && /^[\p{L}\p{N}' -]+$/u.test(s))
     .slice(0, MAX_SIGNS);
   return generateOr("sign", text, text, { signs: usable });
+}
+
+/** The tutor waits this long for a fresh line; after that it says its own, so the learner is not kept waiting. */
+const COACH_WAIT_MS = 9_000;
+
+/**
+ * A fresh spoken line from Gemma about the learner's last try, described in `note` (see
+ * coachNote in tutor.ts). Null when Gemma is slow, busy or gives something unusable, and the
+ * tutor's own line is used. Not cached: the point is that it sounds different each time.
+ */
+export async function coachLine(note: string): Promise<string | null> {
+  try {
+    const line = (await askGemma("coach", note.slice(0, MAX_TEXT_CHARS), {}, COACH_WAIT_MS)).replace(/\s+/g, " ");
+    // A spoken line is a sentence or two of words; anything else is not passed on.
+    if (line.length < 2 || line.length > 300 || /[<>{}\[\]]|https?:/i.test(line)) return null;
+    return line;
+  } catch (err) {
+    console.warn("SignBridge: the tutor's AI line did not come in time. Using its own.", err);
+    return null;
+  }
 }

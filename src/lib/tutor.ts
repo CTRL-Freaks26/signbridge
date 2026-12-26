@@ -22,6 +22,28 @@ const pick = (list: string[]) => list[turn++ % list.length];
 /** A short word of praise, different each time. */
 export const praise = () => pick(PRAISE);
 
+/**
+ * What the app measured about one try, for the AI tutor to put in its own words. Plain facts only:
+ * the AI is told never to invent a fix that is not given here. In a test the sign's name stays out.
+ */
+export function coachNote(attempt: {
+  sign: string;
+  kind: "letter" | "word";
+  tries: number;
+  result?: WordResult;
+  inTest?: boolean;
+}): string {
+  const { sign, kind, tries, result, inTest } = attempt;
+  const lines = [inTest ? `A ${kind} in a test (do not name it).` : `${kind === "letter" ? "Letter" : "Sign"}: ${sign}.`];
+  if (!result || result.ok) {
+    lines.push(tries > 1 ? `Result: correct, after ${tries} tries.` : "Result: correct, first try.");
+  } else {
+    lines.push(`Result: not right yet${result.score >= 50 ? ", but close" : ""}. Tries at this sign so far: ${tries}.`);
+    lines.push(inTest ? "This is a test, so give no fix; encourage another try." : `The one fix: ${wordTip(result)}.`);
+  }
+  return lines.join("\n");
+}
+
 /** The one change for a whole word, in plain words; empty when nothing stands out. */
 export function wordTip(result: WordResult): string {
   if (result.weaker === "place") {
