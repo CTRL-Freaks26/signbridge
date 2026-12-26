@@ -57,14 +57,19 @@ function clip(left: HandPlan, right: HandPlan, drop: (side: "left" | "right", i:
   return { version: 1, language: "asl", word: "test", frames };
 }
 
-/** What the Learn camera sees of the same movement (not mirrored, so their left is on its right). */
-function camera(source: SignClip): Picture[] {
-  const s = 0.6;
+/**
+ * What the Learn camera sees of the same movement (not mirrored, so their left is on its right).
+ * `withShoulders` adds the shoulders, as the body model reports them; `move` shifts the hands
+ * on the body (metres) and `size` makes the person bigger or smaller.
+ */
+function camera(source: SignClip, { withShoulders = false, move = [0, 0] as [number, number], size = 1 } = {}): Picture[] {
+  const s = 0.6 * size;
   const toImage = (wrist: Vec3, p: Vec3): Landmark => ({
-    x: 0.5 + s * (wrist[0] + p[0]),
-    y: 0.5 - s * (wrist[1] + p[1]),
+    x: 0.5 + s * (wrist[0] + move[0] + p[0]),
+    y: 0.5 - s * (wrist[1] + move[1] + p[1]),
     z: -s * p[2],
   });
+  const shoulder = (p: Vec3) => ({ x: 0.5 + s * p[0], y: -(0.5 - s * p[1]) });
   return source.frames
     .filter((_, i) => i >= 6 && i <= 33)
     .map((f) => ({
@@ -73,6 +78,7 @@ function camera(source: SignClip): Picture[] {
         ...(f.left ? [f.left.map((p) => toImage(f.body[4], p))] : []),
         ...(f.right ? [f.right.map((p) => toImage(f.body[5], p))] : []),
       ],
+      shoulders: withShoulders ? { left: shoulder(f.body[0]), right: shoulder(f.body[1]) } : null,
     }));
 }
 
@@ -121,4 +127,39 @@ test("the same sign with the other hand leading still passes, for left-handed si
   const sign = clip(null, { curl: 0, wrist: sweep([-0.1, -0.1, 0.2], [-0.25, 0.1, 0.2]) });
   const leftHanded = clip({ curl: 0, wrist: sweep([0.1, -0.1, 0.2], [0.25, 0.1, 0.2]) }, null);
   assert.equal(score(sign, leftHanded).ok, true);
+});
+
+const atChin = clip(null, { curl: 0, wrist: sweep([-0.05, 0.2, 0.2], [-0.15, 0.25, 0.2]) });
+const withBody = (reference: SignClip, attempt: SignClip, options: Parameters<typeof camera>[1]) =>
+  compareSteps(stepsFromClip(reference), stepsFromCamera(camera(attempt, options)))!;
+
+test("with the shoulders in view, a faithful copy passes and where is checked", () => {
+  const result = withBody(atChin, atChin, { withShoulders: true });
+  assert.ok(result.ok && result.score >= 90, `score ${result.score}`);
+  assert.equal(result.placeChecked, true);
+});
+
+test("the same sign made at the chest instead of the chin fails, and says to sign higher", () => {
+  const result = withBody(atChin, atChin, { withShoulders: true, move: [0, -0.35] });
+  assert.equal(result.ok, false, `score ${result.score}`);
+  assert.equal(result.weaker, "place");
+  assert.equal(result.placeOff, "lower");
+});
+
+test("without the shoulders, where is not checked, as before", () => {
+  const result = withBody(atChin, atChin, { move: [0, -0.35] });
+  assert.equal(result.placeChecked, false);
+  assert.equal(result.ok, true);
+});
+
+test("a bigger or smaller person in the camera still passes", () => {
+  for (const size of [0.7, 1.4]) {
+    const result = withBody(atChin, atChin, { withShoulders: true, size });
+    assert.ok(result.ok, `size ${size}: score ${result.score}`);
+  }
+});
+
+test("a little off where she signs still passes", () => {
+  const result = withBody(atChin, atChin, { withShoulders: true, move: [0.03, -0.06] });
+  assert.ok(result.ok, `score ${result.score}`);
 });

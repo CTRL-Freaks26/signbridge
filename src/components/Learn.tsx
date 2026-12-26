@@ -17,6 +17,7 @@ import {
 import { isDrawn, MoveFollower } from "../lib/moveCheck";
 import { spanOf } from "../lib/avatar/sentence";
 import { compareSteps, stepsFromCamera, stepsFromClip, WordRecorder, type WordResult } from "../lib/wordCheck";
+import { ShoulderReader, type Shoulders } from "../lib/shoulderReader";
 import { onHardLettersChange, readHardLetters, toggleHardLetter } from "../lib/hardLetters";
 import { onSignsChange } from "../lib/avatar/signLibrary";
 import type { Landmark } from "../types";
@@ -34,6 +35,8 @@ const NEXT_MS = 1800;
 const TEST_LENGTH = 10;
 /** After a word is scored, the result stays this long before the camera watches for the next try. */
 const WORD_PAUSE_S = 2.5;
+/** How often the shoulders are looked for while a word is checked, in milliseconds. */
+const SHOULDERS_EVERY_MS = 200;
 
 const COURSE_KEY = "signbridge.course";
 function savedCourse(): string | null {
@@ -210,6 +213,29 @@ export default function Learn() {
   const follower = useRef<MoveFollower | null>(null);
   const recorder = useRef<WordRecorder | null>(null);
   const pauseUntil = useRef(0);
+
+  // ---- Where on the body: the shoulders ----
+  // Only for words, and only every few pictures: shoulders hardly move, and phones are busy enough.
+  const shoulderReader = useRef<ShoulderReader | null>(null);
+  const shouldersReady = useRef(false);
+  const shoulders = useRef<{ at: number; seen: Shoulders | null }>({ at: -Infinity, seen: null });
+  const readShoulders = (video: HTMLVideoElement, aspect: number): Shoulders | null => {
+    const reader = shoulderReader.current;
+    if (!reader) return null;
+    const now = performance.now();
+    if (now - shoulders.current.at >= SHOULDERS_EVERY_MS) {
+      try {
+        shoulders.current = { at: now, seen: reader.read(video, now, aspect) };
+      } catch (err) {
+        console.warn("SignBridge: shoulder tracking stopped.", err);
+        shoulderReader.current = null;
+        return null;
+      }
+    }
+    // A reading that is too old no longer says where the learner is.
+    return now - shoulders.current.at < SHOULDERS_EVERY_MS * 3 ? shoulders.current.seen : null;
+  };
+
   const onHands = (hands: Landmark[][], video: HTMLVideoElement, seconds: number) => {
     if (canvasRef.current) drawHands(canvasRef.current, video, hands);
     if (!checked || passed || !lesson || finished) return;
@@ -226,7 +252,7 @@ export default function Learn() {
       const now = performance.now() / 1000;
       if (now < pauseUntil.current) return;
       recorder.current ??= new WordRecorder(reference.longest);
-      const done = recorder.current.next(hands, aspect, now);
+      const done = recorder.current.next(hands, aspect, now, readShoulders(video, aspect));
       const elapsed = recorder.current.elapsed(now);
       if (!done) {
         // The ring fills while you sign, about as long as the signer takes.
@@ -250,12 +276,20 @@ export default function Learn() {
       ringRef.current?.style.setProperty("--hold", String(result.score / 100));
       if (result.ok) return pass();
       // In a test, saying what was off would give the answer away.
+      const advice =
+        result.weaker === "place"
+          ? result.placeOff
+            ? `Sign it ${result.placeOff === "higher" ? "lower" : "higher"}, where she does`
+            : "Sign it where she does on her body"
+          : result.weaker === "shape"
+            ? "Match her hand shape more closely"
+            : "Follow her movement more closely";
+      // Without the shoulders in view, where on the body is not checked: say how to fix that.
+      const tip = result.placeChecked || !shouldersReady.current ? "" : " Step back so your shoulders show, and it checks where you sign too.";
       setHint(
         test && !revealed
-          ? `${result.score}% match. Not it yet. Try again.`
-          : `${result.score}% match. ${
-              result.weaker === "shape" ? "Match her hand shape more closely" : "Follow her movement more closely"
-            }, then try again.`,
+          ? `${result.score}% match. Not it yet. Try again.${tip}`
+          : `${result.score}% match. ${advice}, then try again.${tip}`,
       );
       return;
     }
@@ -293,6 +327,32 @@ export default function Learn() {
   };
   const { videoRef, status, progress, start, stop } = useHandCamera(onHands);
   const running = status === "ready";
+
+  // The body model loads in the background once a word can be checked. If it fails, words are
+  // still checked by shape and movement, as before.
+  useEffect(() => {
+    if (!running || !wordChecked || shoulderReader.current) return;
+    const abort = new AbortController();
+    ShoulderReader.create(abort.signal)
+      .then((reader) => {
+        if (abort.signal.aborted) return reader.close();
+        shoulderReader.current = reader;
+        shouldersReady.current = true;
+      })
+      .catch((err) => {
+        if (!abort.signal.aborted) console.warn("SignBridge: shoulder tracking could not start.", err);
+      });
+    return () => abort.abort();
+  }, [running, wordChecked]);
+  // Let the body model go with the camera.
+  useEffect(() => {
+    if (running) return;
+    shoulderReader.current?.close();
+    shoulderReader.current = null;
+    shouldersReady.current = false;
+    shoulders.current = { at: -Infinity, seen: null };
+  }, [running]);
+  useEffect(() => () => shoulderReader.current?.close(), []);
   useEffect(() => {
     if (running) return;
     canvasRef.current?.getContext("2d")?.clearRect(0, 0, 1e4, 1e4);

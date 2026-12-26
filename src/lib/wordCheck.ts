@@ -10,8 +10,9 @@
  * The recording is read through shownHands.ts, the same hands the avatar shows, so the learner is
  * marked against what they see and copy.
  *
- * The camera on the Learn screen sees hands only, not shoulders, so the path is compared by its
- * shape and size, not by where it sits on the body.
+ * The path is compared by its shape and size. Where it sits on the body is checked too, when the
+ * Learn camera can see the learner's shoulders: each wrist is then also measured from the middle of
+ * the shoulders, in shoulder widths, on both sides. Without shoulders that part is skipped.
  */
 import type { Landmark } from "../types";
 import type { Vec3 } from "./avatar/aslPoses";
@@ -22,7 +23,14 @@ import { readShape } from "./handCheck";
 
 type Point = { x: number; y: number };
 /** One moment of a sign. Slot 0 is the signer's left hand, slot 1 the right; null when unseen. */
-type Hand = { shape: number[]; at: Point; /** Which way it moves, or null when it stays put. */ dir: Point | null };
+type Hand = {
+  shape: number[];
+  at: Point;
+  /** Which way it moves, or null when it stays put. */
+  dir: Point | null;
+  /** Where the wrist is on the body: from the middle of the shoulders, in shoulder widths. */
+  body: Point | null;
+};
 export type Step = [Hand | null, Hand | null];
 
 /**
@@ -39,6 +47,14 @@ const PLACE_WEIGHT = 0.5;
 const DIR_SPAN = 2;
 /** Moving less than this over those steps, in palm lengths, is standing still. */
 const STILL = 0.15;
+/**
+ * How far apart two wrists are on the body, in shoulder widths, before the places count as plainly
+ * not alike. Chin and chest are about one shoulder width apart; people's builds differ by a little.
+ */
+const BODY_FINE = 0.25;
+const BODY_WRONG = 0.75;
+/** At least this share of the compared steps must have shoulders, or "where" is not checked. */
+const BODY_SEEN = 0.5;
 /** A hand that one of the two shows and the other does not. */
 const MISSING = 1;
 /** At or above this, it counts as signed. ESTIMATE: tune it on real signers. */
@@ -55,7 +71,18 @@ const palmOf = (p: Point[]) => Math.hypot(p[9].x - p[0].x, p[9].y - p[0].y) || 1
  * Puts every wrist in palm lengths from the middle of the whole movement, so a sign made higher,
  * lower, nearer or further from the camera is the same sign.
  */
-type Read = { shape: number[]; wrist: Point; palm: number };
+type Read = { shape: number[]; wrist: Point; palm: number; body: Point | null };
+
+/** Shoulders as two points, in the same units and axes as the wrists. */
+type Shoulders = { left: Point; right: Point };
+/** A wrist measured from the middle of the shoulders, in shoulder widths; null without shoulders. */
+function onBody(wrist: Point, shoulders: Shoulders | null | undefined): Point | null {
+  if (!shoulders) return null;
+  const width = Math.hypot(shoulders.left.x - shoulders.right.x, shoulders.left.y - shoulders.right.y);
+  if (width < 1e-6) return null;
+  const mid = P((shoulders.left.x + shoulders.right.x) / 2, (shoulders.left.y + shoulders.right.y) / 2);
+  return P((wrist.x - mid.x) / width, (wrist.y - mid.y) / width);
+}
 function centre(raw: Array<[Read | null, Read | null]>): Step[] {
   const seen = raw.flatMap((step) => step.filter((h): h is Read => h !== null));
   if (seen.length === 0) return raw.map(() => [null, null]);
@@ -67,7 +94,9 @@ function centre(raw: Array<[Read | null, Read | null]>): Step[] {
   return raw.map(
     (step) =>
       step.map((h) =>
-        h ? { shape: h.shape, at: P((h.wrist.x - middle.x) / palm, (h.wrist.y - middle.y) / palm), dir: null } : null,
+        h
+          ? { shape: h.shape, at: P((h.wrist.x - middle.x) / palm, (h.wrist.y - middle.y) / palm), dir: null, body: h.body }
+          : null,
       ) as Step,
   );
 }
@@ -103,33 +132,42 @@ function thin<T>(list: T[], most: number): T[] {
 export function stepsFromClip(clip: SignClip): Step[] {
   const { from, to } = spanOf("letter", clip, "letter");
   const shown = shownHands(clip);
-  const hand = (points: Vec3[] | null, wrist: Vec3) => {
+  const hand = (points: Vec3[] | null, wrist: Vec3, body: Vec3[]): Read | null => {
     if (!points) return null;
     // Back to the camera's own axes (y down, z away), which readShape expects.
     const asSeen: Landmark[] = points.map(([x, y, z]) => ({ x, y: -y, z: -z }));
     const flat = points.map(([x, y]) => P(x, y));
-    return { shape: readShape(asSeen, 1), wrist: P(wrist[0], wrist[1]), palm: palmOf(flat) };
+    const at = P(wrist[0], wrist[1]);
+    // body[0] and body[1] are the left and right shoulder.
+    const shoulders = { left: P(body[0][0], body[0][1]), right: P(body[1][0], body[1][1]) };
+    return { shape: readShape(asSeen, 1), wrist: at, palm: palmOf(flat), body: onBody(at, shoulders) };
   };
   const raw = clip.frames.flatMap((f, i): Array<[Read | null, Read | null]> => {
     if (f.t < from || f.t > to) return [];
     const body = shown.body[i];
-    const step: [Read | null, Read | null] = [hand(shown.left?.[i] ?? null, body[4]), hand(shown.right?.[i] ?? null, body[5])];
+    const step: [Read | null, Read | null] = [
+      hand(shown.left?.[i] ?? null, body[4], body),
+      hand(shown.right?.[i] ?? null, body[5], body),
+    ];
     return step[0] || step[1] ? [step] : [];
   });
   return withDirections(thin(centre(raw), MOST_STEPS));
 }
 
-/** One camera picture, as the Learn screen sees it. */
-export type Picture = { hands: Landmark[][]; aspect: number };
+/**
+ * One camera picture, as the Learn screen sees it. `shoulders`, when known, are in picture units
+ * with the width scaled by `aspect` and y up, and named as the learner's own left and right.
+ */
+export type Picture = { hands: Landmark[][]; aspect: number; shoulders?: Shoulders | null };
 
 /** The learner's movement as steps. The camera picture is not mirrored: their left is on its right. */
 export function stepsFromCamera(pictures: Picture[]): Step[] {
   const raw = pictures
     .filter((p) => p.hands.length > 0)
-    .map(({ hands, aspect }) => {
+    .map(({ hands, aspect, shoulders }) => {
       const read = hands.slice(0, 2).map((h) => {
         const flat = h.map((q) => P(q.x * aspect, -q.y));
-        return { shape: readShape(h, aspect), wrist: flat[0], palm: palmOf(flat), x: flat[0].x };
+        return { shape: readShape(h, aspect), wrist: flat[0], palm: palmOf(flat), x: flat[0].x, body: onBody(flat[0], shoulders) };
       });
       // Two hands: the one further right in the picture is their left. One hand: either slot,
       // because the comparison tries both ways round.
@@ -154,13 +192,23 @@ const pathApart = (a: Hand, b: Hand) =>
   PLACE_WEIGHT * Math.min(Math.hypot(a.at.x - b.at.x, a.at.y - b.at.y) / PATH_APART, 2) +
   (1 - PLACE_WEIGHT) * dirApart(a.dir, b.dir);
 
-type Cost = { shape: number; path: number };
+/**
+ * How unlike two moments are. `place` is how far apart the wrists are on the body, in shoulder
+ * widths, and `lift` how much higher the attempt is (negative: lower); both null without shoulders.
+ */
+type Cost = { shape: number; path: number; place: number | null; lift: number | null };
 
 /** How unlike two hands are: 0 the same, about 1 plainly different. */
 function handCost(a: Hand | null, b: Hand | null): Cost | null {
   if (!a && !b) return null;
-  if (!a || !b) return { shape: MISSING, path: MISSING };
-  return { shape: shapeApart(a.shape, b.shape), path: pathApart(a, b) };
+  if (!a || !b) return { shape: MISSING, path: MISSING, place: null, lift: null };
+  const both = a.body && b.body;
+  return {
+    shape: shapeApart(a.shape, b.shape),
+    path: pathApart(a, b),
+    place: both ? Math.min(Math.hypot(a.body!.x - b.body!.x, a.body!.y - b.body!.y), 2) : null,
+    lift: both ? b.body!.y - a.body!.y : null,
+  };
 }
 
 /** Hands nearer than this, in palm lengths, may be the wrong way round: they cross and touch. */
@@ -179,10 +227,17 @@ function stepCost(a: Step, b: Step): Cost {
     [handCost(a[0], b[0]), handCost(a[1], b[1])],
     ...(fixed ? [] : [[handCost(a[0], b[1]), handCost(a[1], b[0])]]),
   ];
-  const ways = pairs.map((pair) => {
+  const ways = pairs.map((pair): Cost => {
     const used = pair.filter((c): c is Cost => c !== null);
     const n = used.length || 1;
-    return { shape: used.reduce((s, c) => s + c.shape, 0) / n, path: used.reduce((s, c) => s + c.path, 0) / n };
+    const placed = used.filter((c) => c.place !== null);
+    const m = placed.length;
+    return {
+      shape: used.reduce((s, c) => s + c.shape, 0) / n,
+      path: used.reduce((s, c) => s + c.path, 0) / n,
+      place: m ? placed.reduce((s, c) => s + c.place!, 0) / m : null,
+      lift: m ? placed.reduce((s, c) => s + c.lift!, 0) / m : null,
+    };
   });
   return ways.length === 1 || total(ways[0]) <= total(ways[1]) ? ways[0] : ways[1];
 }
@@ -194,59 +249,67 @@ const total = (c: Cost) => (c.shape + c.path) / 2;
 const mirrored = (steps: Step[]): Step[] =>
   steps.map((step) => {
     const flip = (h: Hand | null): Hand | null =>
-      h && { ...h, at: P(-h.at.x, h.at.y), dir: h.dir && P(-h.dir.x, h.dir.y) };
+      h && { ...h, at: P(-h.at.x, h.at.y), dir: h.dir && P(-h.dir.x, h.dir.y), body: h.body && P(-h.body.x, h.body.y) };
     return [flip(step[1]), flip(step[0])];
   });
 
-/** Dynamic time warping: the cheapest way to line the two up, as an average per step. */
-function warp(a: Step[], b: Step[]): Cost {
+/** What lining two movements up comes to: averages per step, and how many steps had shoulders. */
+type Warped = { shape: number; path: number; place: number | null; lift: number | null; placedShare: number };
+
+/**
+ * Dynamic time warping: the cheapest way to line the two up, as an average per step. Shape and
+ * path decide the lining up; where on the body is added up along the same way, where known.
+ */
+function warp(a: Step[], b: Step[]): Warped {
   const m = b.length;
   // Two rows of cells at a time, in plain number arrays: this runs for every recorded word.
-  // Each cell keeps the cheapest sum so far, its two parts, and how many steps it took.
-  let sum = new Float64Array(m + 1).fill(Infinity);
-  let shape = new Float64Array(m + 1);
-  let path = new Float64Array(m + 1);
-  let steps = new Float64Array(m + 1);
-  sum[0] = 0;
-  let nSum = new Float64Array(m + 1);
-  let nShape = new Float64Array(m + 1);
-  let nPath = new Float64Array(m + 1);
-  let nSteps = new Float64Array(m + 1);
+  // Each cell keeps the cheapest sum so far, its parts, and how many steps it took.
+  const FIELDS = 6; // sum, shape, path, steps, place, placed (lift is kept beside place)
+  const row = () => Array.from({ length: FIELDS + 1 }, () => new Float64Array(m + 1));
+  let prev = row();
+  let next = row();
+  const [SUM, SHAPE, PATH, STEPS, PLACE, PLACED, LIFT] = [0, 1, 2, 3, 4, 5, 6];
+  prev[SUM].fill(Infinity);
+  prev[SUM][0] = 0;
   const mean = (t: number, n: number) => t / (n || 1);
   for (let i = 1; i <= a.length; i++) {
-    nSum.fill(Infinity);
-    nSum[0] = Infinity;
+    next[SUM][0] = Infinity;
     for (let j = 1; j <= m; j++) {
       const here = stepCost(a[i - 1], b[j - 1]);
       // The three ways in: diagonal, from above, from the left. The lowest average wins.
-      let from = 0; // 0 diagonal (previous row, j-1), 1 above (previous row, j), 2 left (this row, j-1)
-      let best = mean(sum[j - 1], steps[j - 1]);
-      const above = mean(sum[j], steps[j]);
+      let src = prev;
+      let col = j - 1;
+      let best = mean(prev[SUM][j - 1], prev[STEPS][j - 1]);
+      const above = mean(prev[SUM][j], prev[STEPS][j]);
       if (above < best) {
         best = above;
-        from = 1;
+        col = j;
       }
-      const left = mean(nSum[j - 1], nSteps[j - 1]);
-      if (left < best) from = 2;
-      const [T, S, P, N] =
-        from === 0
-          ? [sum[j - 1], shape[j - 1], path[j - 1], steps[j - 1]]
-          : from === 1
-            ? [sum[j], shape[j], path[j], steps[j]]
-            : [nSum[j - 1], nShape[j - 1], nPath[j - 1], nSteps[j - 1]];
-      nSum[j] = T + total(here);
-      nShape[j] = S + here.shape;
-      nPath[j] = P + here.path;
-      nSteps[j] = N + 1;
+      if (mean(next[SUM][j - 1], next[STEPS][j - 1]) < best) {
+        src = next;
+        col = j - 1;
+      }
+      next[SUM][j] = src[SUM][col] + total(here);
+      next[SHAPE][j] = src[SHAPE][col] + here.shape;
+      next[PATH][j] = src[PATH][col] + here.path;
+      next[STEPS][j] = src[STEPS][col] + 1;
+      next[PLACE][j] = src[PLACE][col] + (here.place ?? 0);
+      next[PLACED][j] = src[PLACED][col] + (here.place === null ? 0 : 1);
+      next[LIFT][j] = src[LIFT][col] + (here.lift ?? 0);
     }
-    [sum, nSum] = [nSum, sum];
-    [shape, nShape] = [nShape, shape];
-    [path, nPath] = [nPath, path];
-    [steps, nSteps] = [nSteps, steps];
+    [prev, next] = [next, prev];
     // The first column is only the start, never a way in for the next row.
-    sum[0] = Infinity;
+    prev[SUM][0] = Infinity;
   }
-  return { shape: shape[m] / steps[m], path: path[m] / steps[m] };
+  const steps = prev[STEPS][m];
+  const placed = prev[PLACED][m];
+  return {
+    shape: prev[SHAPE][m] / steps,
+    path: prev[PATH][m] / steps,
+    place: placed ? prev[PLACE][m] / placed : null,
+    lift: placed ? prev[LIFT][m] / placed : null,
+    placedShare: placed / steps,
+  };
 }
 
 export type WordResult = {
@@ -254,7 +317,11 @@ export type WordResult = {
   score: number;
   ok: boolean;
   /** Which part was further off, for the hint. */
-  weaker: "shape" | "path";
+  weaker: "shape" | "path" | "place";
+  /** Whether where on the body was checked (the camera saw the shoulders). */
+  placeChecked: boolean;
+  /** When the place was off: whether the attempt was higher or lower than the recording. */
+  placeOff: "higher" | "lower" | null;
 };
 
 /** Compares the learner's steps with the recording. Null when there is too little to compare. */
@@ -269,8 +336,15 @@ export function compareSteps(reference: Step[], attempt: Step[]): WordResult | n
     Math.min(1, Math.max(0, 1 - (cost - fine) / (wrong - fine)));
   const shape = part(best.shape, 0.3, 0.9);
   const path = part(best.path, 0.12, 0.6);
-  const score = Math.round(100 * Math.min(shape, path));
-  return { score, ok: score >= PASS_SCORE, weaker: shape <= path ? "shape" : "path" };
+  // Where on the body: only when the shoulders were seen for most of the try.
+  const placeChecked = best.place !== null && best.placedShare >= BODY_SEEN;
+  const place = placeChecked ? part(best.place!, BODY_FINE, BODY_WRONG) : 1;
+  const score = Math.round(100 * Math.min(shape, path, place));
+  const weakest = Math.min(shape, path, place);
+  const weaker = place === weakest && place < 1 ? "place" : shape <= path ? "shape" : "path";
+  const lift = best.lift ?? 0;
+  const placeOff = weaker === "place" && Math.abs(lift) >= BODY_FINE ? (lift > 0 ? "higher" : "lower") : null;
+  return { score, ok: score >= PASS_SCORE, weaker, placeChecked, placeOff };
 }
 
 /** How long to wait with no hand in view before the movement counts as finished. */
@@ -287,14 +361,14 @@ export class WordRecorder {
   constructor(private readonly longest: number) {}
 
   /** Feed every picture; returns the pictures of the finished try, or null while it goes on. */
-  next(hands: Landmark[][], aspect: number, now: number): Picture[] | null {
+  next(hands: Landmark[][], aspect: number, now: number, shoulders: Shoulders | null = null): Picture[] | null {
     const seen = hands.length > 0;
     if (this.started < 0) {
       if (!seen) return null;
       this.started = now;
     }
     if (seen) this.lastSeen = now;
-    this.pictures.push({ hands, aspect });
+    this.pictures.push({ hands, aspect, shoulders });
     const done = (!seen && now - this.lastSeen >= GONE_S) || now - this.started >= this.longest;
     return done ? this.pictures : null;
   }
