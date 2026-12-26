@@ -38,10 +38,12 @@ that fits better. Never use a letter that is not typed or listed.`;
 
 const DEFAULT_MODEL = "gemma-4-26b-a4b-it";
 /**
- * Tried when the main model is overloaded (Google answers 503 for it at busy times, Dec 26).
- * GEMMA_FALLBACK_MODEL overrides; "off" turns it off. (gemma-3-27b-it answered 404 for our key.)
+ * Tried in order when the main model is overloaded (on Dec 26 Google answered 503 for both Gemma 4
+ * models for hours). Gemini Flash-Lite runs on other capacity. GEMMA_FALLBACK_MODEL overrides with a
+ * comma-separated list; "off" turns backups off. Names the key cannot use are skipped once the
+ * server has read the model list at start. (gemma-3-27b-it answered 404 for our key.)
  */
-const DEFAULT_FALLBACK_MODEL = "gemma-4-31b-it";
+const DEFAULT_FALLBACK_MODELS = "gemma-4-31b-it,gemini-flash-lite-latest,gemini-2.5-flash-lite";
 /** The longest coaching line passed on; a longer answer is cut at a sentence end. */
 const MAX_COACH_CHARS = 240;
 const GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -105,8 +107,10 @@ export function shortLine(answer: string): string {
 @Injectable()
 export class GemmaService implements OnApplicationBootstrap {
   private readonly logger = new Logger(GemmaService.name);
+  /** Every model the key can use, once read at start; null until then (or if the list failed). */
+  private available: Set<string> | null = null;
 
-  /** At start, logs which Gemma models the key can use (names only), to choose GEMMA_FALLBACK_MODEL. */
+  /** At start, logs which Gemma and Flash-Lite models the key can use (names only), to choose backups. */
   onApplicationBootstrap() {
     const apiKey = process.env.GEMMA_API_KEY?.trim();
     if (!apiKey || process.env.NODE_ENV === "test") return;
@@ -117,10 +121,10 @@ export class GemmaService implements OnApplicationBootstrap {
       .then(async (response) => {
         if (!response.ok) return this.logger.warn(`Could not list Gemma models (${response.status}).`);
         const data = (await response.json()) as { models?: Array<{ name?: string }> };
-        const names = (data.models ?? [])
-          .map((m) => (m.name ?? "").replace(/^models\//, ""))
-          .filter((n) => n.startsWith("gemma"));
-        this.logger.log(`Gemma models this key can use: ${names.join(", ") || "none"}.`);
+        const all = (data.models ?? []).map((m) => (m.name ?? "").replace(/^models\//, "")).filter(Boolean);
+        if (all.length > 0) this.available = new Set(all);
+        const names = all.filter((n) => n.startsWith("gemma") || n.includes("flash-lite"));
+        this.logger.log(`Gemma and Flash-Lite models this key can use: ${names.join(", ") || "none"}.`);
       })
       .catch(() => this.logger.warn("Could not list Gemma models (no answer)."));
   }
@@ -134,9 +138,17 @@ export class GemmaService implements OnApplicationBootstrap {
     const apiKey = process.env.GEMMA_API_KEY?.trim();
     if (!apiKey) throw fail("unavailable", "Gemma is not configured on the server.");
     const model = (process.env.GEMMA_MODEL?.trim() || DEFAULT_MODEL).replace(/^models\//, "");
-    const fallbackSetting = process.env.GEMMA_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL;
-    let fallback = fallbackSetting === "off" ? null : fallbackSetting.replace(/^models\//, "");
-    if (fallback === model) fallback = null;
+    const fallbackSetting = process.env.GEMMA_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODELS;
+    const backups =
+      fallbackSetting === "off"
+        ? []
+        : fallbackSetting
+            .split(",")
+            .map((name) => name.trim().replace(/^models\//, ""))
+            .filter((name) => name && name !== model && (!this.available || this.available.has(name)));
+    // One try each: the main model, then the backups in order, then the main model again if tries are left.
+    const plan = [model, ...new Set(backups)].slice(0, ATTEMPTS);
+    while (plan.length < ATTEMPTS) plan.push(model);
     const body = JSON.stringify({
       contents: [{ parts: [{ text: prompt(task, text, signs, unsure) }] }],
       // Gemma 4 "thinks" before answering and thinking tokens count against the limit
@@ -155,17 +167,16 @@ export class GemmaService implements OnApplicationBootstrap {
         if (Date.now() + wait + 1_000 > deadline) break;
         await sleep(wait);
       }
-      // The second try goes to the backup model, since the main one is often what is overloaded.
-      const using = attempt === 2 && fallback ? fallback : model;
+      const using = plan[attempt - 1];
       try {
         const answer = await this.once(using, apiKey, body, Math.min(TIMEOUT_MS, deadline - Date.now()));
         return task === "coach" ? shortLine(answer) : answer;
       } catch (err) {
         if (!(err instanceof TryFailed)) throw err;
         this.logger.warn(`Gemma try ${attempt} of ${ATTEMPTS} (${using}): ${err.why}`);
-        if (using === fallback) {
+        if (using !== model) {
           // A backup that is missing or refused should not hide the main model's answer.
-          if (!err.retry) fallback = null;
+          if (err.retry) last = err;
           continue;
         }
         last = err;

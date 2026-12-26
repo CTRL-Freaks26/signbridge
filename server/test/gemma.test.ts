@@ -138,7 +138,20 @@ describe("SignBridge server", () => {
     );
   });
 
-  it("goes back to the main model when the backup is missing", async () => {
+  it("asks Gemini Flash-Lite when both Gemma 4 models are overloaded", async () => {
+    fakeGemma(async () =>
+      calls.at(-1)!.url.includes("gemini-flash-lite") ? answer("Hello World") : new Response("{}", { status: 503 }),
+    );
+    const res = await post({ task: "clean", text: "HELLOWORLD" });
+    assert.deepEqual([res.status, res.body.text], [200, "Hello World"]);
+    assert.deepEqual(
+      calls.map((c) => c.url.match(/models\/(.+):/)![1]),
+      ["gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-flash-lite-latest"],
+    );
+  });
+
+  it("goes back to the main model when the backups are switched off or missing", async () => {
+    process.env.GEMMA_FALLBACK_MODEL = "gemma-4-31b-it";
     let tries = 0;
     fakeGemma(async () => {
       tries++;
