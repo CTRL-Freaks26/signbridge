@@ -18,11 +18,12 @@ import { isDrawn, MoveFollower } from "../lib/moveCheck";
 import { spanOf } from "../lib/avatar/sentence";
 import { compareSteps, stepsFromCamera, stepsFromClip, WordRecorder, type WordResult } from "../lib/wordCheck";
 import { ShoulderReader, type Shoulders } from "../lib/shoulderReader";
-import { hush, saveTutorOn, say, tutorOn, wordFeedback } from "../lib/tutor";
+import { hush, primeSpeech, saveTutorOn, say, tutorOn, wordFeedback } from "../lib/tutor";
 import { onHardLettersChange, readHardLetters, toggleHardLetter } from "../lib/hardLetters";
 import { onSignsChange } from "../lib/avatar/signLibrary";
 import type { Landmark } from "../types";
 import ResetDemo from "./ResetDemo";
+import { Icon } from "./ui/Icon";
 import SignAvatar, { type SignItem } from "./SignAvatar";
 import { CameraMessage } from "./ui/CameraMessage";
 import { Bar, Loader } from "./ui/Hand";
@@ -69,14 +70,20 @@ export default function Learn() {
   const [hint, setHint] = useState("");
   // ---- The tutor says the tip out loud ----
   const [tutor, setTutor] = useState(tutorOn);
+  /** The tutor's last tip, shown in its box whether or not it is spoken. */
+  const [tutorSaid, setTutorSaid] = useState("");
   const spoken = useRef({ text: "", at: 0 });
+  const speakTip = (text: string) => {
+    setTutorSaid(text);
+    if (tutor) say(text);
+  };
   /** Letters: say a tip once it has stayed a moment, and not more often than every few seconds. */
   const sayLetterTip = (text: string) => {
-    if (!tutor || !text || text === spoken.current.text) return;
+    if (!text || text === spoken.current.text) return;
     const now = performance.now();
     if (now - spoken.current.at < LETTER_TIP_EVERY_MS) return;
     spoken.current = { text, at: now };
-    say(text);
+    speakTip(text);
   };
   /** The last score for a whole word. */
   const [wordScore, setWordScore] = useState<WordResult | null>(null);
@@ -125,6 +132,7 @@ export default function Learn() {
     setHint("");
     // A tip about the last sign means nothing for the next one.
     hush();
+    setTutorSaid("");
     spoken.current = { text: "", at: 0 };
     setWordScore(null);
     held.current = 0;
@@ -262,7 +270,7 @@ export default function Learn() {
     const pass = () => {
       ringRef.current?.style.setProperty("--hold", "1");
       // Words say their own praise with the score; letters and drawn letters say it here.
-      if (tutor && !wordChecked) say("That's it!");
+      if (!wordChecked) speakTip("That's it!");
       setPassed(true);
       navigator.vibrate?.(40);
       if (!test || !revealed) markLearned(lesson);
@@ -295,7 +303,7 @@ export default function Learn() {
       ringRef.current?.style.setProperty("--hold", String(result.score / 100));
       const inTest = !!test && !revealed;
       const feedback = wordFeedback(result, inTest);
-      if (tutor) say(feedback.spoken);
+      speakTip(feedback.spoken);
       if (result.ok) return pass();
       // Without the shoulders in view, where on the body is not checked: say how to fix that.
       const tip = result.placeChecked || !shouldersReady.current ? "" : " Step back so your shoulders show, and it checks where you sign too.";
@@ -409,7 +417,8 @@ export default function Learn() {
   const missed = finished ? test.questions.filter((q) => !test.right.includes(q.name)) : [];
 
   return (
-    <main className="pane pane-learn pane-tall has-signer">
+    // The first tap anywhere here lets the phone speak the tutor's tips later.
+    <main className="pane pane-learn pane-tall has-signer" onPointerDown={primeSpeech}>
       <h1 className="sr-only">Learn to sign</h1>
       <div className="mirror">
         <div className="stage camera">
@@ -518,6 +527,35 @@ export default function Learn() {
                       : "Turn on your camera and it tells you when you have it."}
             </p>
 
+            {checked && (
+              <section className="tutor" aria-label="Tutor">
+                <div className="tutor-head">
+                  <Icon name="speaker" />
+                  <h2>Tutor</h2>
+                  <button
+                    type="button"
+                    className="btn is-quiet"
+                    aria-pressed={tutor}
+                    onClick={() => {
+                      const on = !tutor;
+                      setTutor(on);
+                      saveTutorOn(on);
+                      if (on) say("Spoken tips are on.");
+                      else hush();
+                    }}
+                  >
+                    {tutor ? "Voice on" : "Voice off"}
+                  </button>
+                </div>
+                <p>
+                  {tutorSaid ||
+                    (running
+                      ? "Sign it, and I’ll tell you one thing to fix after each try."
+                      : "Turn on your camera, and I’ll tell you one thing to fix after each try.")}
+                </p>
+              </section>
+            )}
+
             {test ? (
               <div className="row is-actions">
                 {revealed && !checked ? (
@@ -568,19 +606,6 @@ export default function Learn() {
                   <button type="button" className="btn is-quiet" onClick={startTest}>Test me</button>
                 )
               )}
-              <button
-                type="button"
-                className="btn is-quiet"
-                aria-pressed={tutor}
-                onClick={() => {
-                  const on = !tutor;
-                  setTutor(on);
-                  saveTutorOn(on);
-                  if (!on) hush();
-                }}
-              >
-                {tutor ? "Spoken tips on" : "Spoken tips off"}
-              </button>
               {!test && lesson.kind === "letter" && (
                 <button
                   type="button"

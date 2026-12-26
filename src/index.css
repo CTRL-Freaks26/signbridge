@@ -376,6 +376,13 @@ details > :last-child { margin-bottom: 1rem; }
 /* Two lines are kept free, so the buttons stay where they are when the hint changes. */
 .lesson-status { display: flex; align-items: center; min-height: 3.6rem; padding: 0.4rem 0.9rem; border-radius: 0.4rem; background: var(--tint); font-weight: 650; line-height: 1.3; }
 .lesson-status.is-right { background: var(--sun); font-size: 1.5rem; font-weight: 800; }
+/* The tutor: one tip after each try, said out loud and shown here. */
+.tutor { display: grid; gap: 0.35rem; padding: 0.6rem 0.9rem 0.8rem; border: 2px solid currentColor; border-radius: 0.4rem; }
+.tutor-head { display: flex; align-items: center; gap: 0.5rem; }
+.tutor-head svg { width: 1.4rem; height: 1.4rem; flex: none; }
+.tutor-head h2 { margin: 0; font-size: 1rem; font-weight: 800; }
+.tutor-head .btn { margin-left: auto; min-height: 2.5rem; }
+.tutor p { font-size: 1.125rem; font-weight: 600; text-wrap: pretty; }
 .lesson-list { display: grid; gap: 0.6rem; padding-top: 0.5rem; }
 .lesson-list .taught { max-height: none; }
 .taught [aria-current] { outline: 3px solid var(--ink); outline-offset: -3px; }

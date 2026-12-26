@@ -6,6 +6,7 @@ const PATHS = {
   play: "M8 5.5v13l10.5-6.5z",
   check: "M5 12.5l4.5 4.5L19 7.5",
   expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  speaker: "M4 9.5h4l5-4v13l-5-4H4zM16.5 9a4 4 0 0 1 0 6M19 6.5a7.5 7.5 0 0 1 0 11",
 } as const;
 
 export type IconName = keyof typeof PATHS;
