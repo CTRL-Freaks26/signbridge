@@ -1,4 +1,4 @@
-import { HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
+import { HttpException, HttpStatus, Injectable, Logger, type OnApplicationBootstrap } from "@nestjs/common";
 
 /** The jobs the app needs. The prompts stay here, so the key can't be used for anything else. */
 export const INSTRUCTIONS = {
@@ -39,9 +39,9 @@ that fits better. Never use a letter that is not typed or listed.`;
 const DEFAULT_MODEL = "gemma-4-26b-a4b-it";
 /**
  * Tried when the main model is overloaded (Google answers 503 for it at busy times, Dec 26).
- * GEMMA_FALLBACK_MODEL overrides; "off" turns it off.
+ * GEMMA_FALLBACK_MODEL overrides; "off" turns it off. (gemma-3-27b-it answered 404 for our key.)
  */
-const DEFAULT_FALLBACK_MODEL = "gemma-3-27b-it";
+const DEFAULT_FALLBACK_MODEL = "gemma-4-31b-it";
 /** The longest coaching line passed on; a longer answer is cut at a sentence end. */
 const MAX_COACH_CHARS = 240;
 const GENERATE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
@@ -103,8 +103,27 @@ export function shortLine(answer: string): string {
 }
 
 @Injectable()
-export class GemmaService {
+export class GemmaService implements OnApplicationBootstrap {
   private readonly logger = new Logger(GemmaService.name);
+
+  /** At start, logs which Gemma models the key can use (names only), to choose GEMMA_FALLBACK_MODEL. */
+  onApplicationBootstrap() {
+    const apiKey = process.env.GEMMA_API_KEY?.trim();
+    if (!apiKey || process.env.NODE_ENV === "test") return;
+    void fetch(`${GENERATE_URL}?pageSize=1000`, {
+      headers: { "x-goog-api-key": apiKey },
+      signal: AbortSignal.timeout(10_000),
+    })
+      .then(async (response) => {
+        if (!response.ok) return this.logger.warn(`Could not list Gemma models (${response.status}).`);
+        const data = (await response.json()) as { models?: Array<{ name?: string }> };
+        const names = (data.models ?? [])
+          .map((m) => (m.name ?? "").replace(/^models\//, ""))
+          .filter((n) => n.startsWith("gemma"));
+        this.logger.log(`Gemma models this key can use: ${names.join(", ") || "none"}.`);
+      })
+      .catch(() => this.logger.warn("Could not list Gemma models (no answer)."));
+  }
 
   /**
    * Asks Gemma for one job, trying up to three times when Google says it is busy or does not answer
